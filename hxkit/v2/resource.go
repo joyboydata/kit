@@ -3,7 +3,7 @@ package v2
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // viewParam is the only representation selector. Handler input such as
@@ -63,7 +63,7 @@ func selectRep(reps []Representation, view string) (Representation, bool) {
 // 404; EmbedOnly representations 404 direct visits; layout wrapping and
 // errors follow App policy so handlers never branch on request kind.
 func (a App) serveResource(res Resource) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		rep, ok := selectRep(res.Representations, c.QueryParam(viewParam))
 		if !ok {
 			return a.writeError(c, E(http.StatusNotFound, "unknown view"))

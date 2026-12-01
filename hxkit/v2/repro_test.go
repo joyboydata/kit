@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // joinPaths with a leading-/ sub-path must stay under the resource.
@@ -37,11 +37,11 @@ func TestReproMutationLeadingSlashServesUnderResource(t *testing.T) {
 	app := App{
 		Resources: []Resource{{
 			Path: "/apps",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				return text("apps"), nil
 			}}},
 			Mutations: []Mutation{
-				{Method: http.MethodPatch, Path: "/:id", Handler: func(c echo.Context) (templ.Component, error) {
+				{Method: http.MethodPatch, Path: "/:id", Handler: func(c *echo.Context) (templ.Component, error) {
 					return text("patched:" + c.Param("id")), nil
 				}},
 			},
@@ -72,7 +72,7 @@ func TestReproStreamRelativePathJoinsResource(t *testing.T) {
 	app := App{
 		Resources: []Resource{{
 			Path: "/apps/:id/revisions/:rid",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				return text("rev"), nil
 			}}},
 			Streams: []Stream{{
@@ -80,7 +80,7 @@ func TestReproStreamRelativePathJoinsResource(t *testing.T) {
 				Replay: true,
 				Events: []Event{{
 					Name:   "rev",
-					Render: func(c echo.Context) (templ.Component, error) { return text("rev"), nil },
+					Render: func(c *echo.Context) (templ.Component, error) { return text("rev"), nil },
 				}},
 			}},
 		}},
@@ -89,14 +89,14 @@ func TestReproStreamRelativePathJoinsResource(t *testing.T) {
 	app.Register(e)
 
 	found := false
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		if r.Path == "/apps/:id/revisions/:rid/stream" && r.Method == http.MethodGet {
 			found = true
 		}
 	}
 	if !found {
 		paths := make([]string, 0)
-		for _, r := range e.Routes() {
+		for _, r := range e.Router().Routes() {
 			paths = append(paths, r.Method+" "+r.Path)
 		}
 		t.Fatalf("no GET /apps/:id/revisions/:rid/stream route; routes=%v", paths)
@@ -118,11 +118,11 @@ func TestReproPaywallRedirectSurvivesHold(t *testing.T) {
 	app := App{
 		Resources: []Resource{{
 			Path: "/apps/:id/revisions/:rid",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				return text("rev"), nil
 			}}},
 			Mutations: []Mutation{
-				{Path: "messages", Handler: func(c echo.Context) (templ.Component, error) {
+				{Path: "messages", Handler: func(c *echo.Context) (templ.Component, error) {
 					c.Response().Header().Set("HX-Redirect", "/subscriptions?next=%2Fapps%2F1%2Frevisions%2F2")
 					return Hold(), nil
 				}},
@@ -155,7 +155,7 @@ func TestReproRateLimitAndConflictFragments(t *testing.T) {
 			Layout: shell,
 			Resources: []Resource{{
 				Path: "/r",
-				Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+				Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 					return nil, E(code, "busy")
 				}}},
 			}},

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // LayoutFunc wraps a body component in the app shell. It runs only for
@@ -136,12 +136,15 @@ func (a App) Register(e *echo.Echo, opts ...Option) {
 // @log.desc: to debug client-side behavior. Level is INFO (<400), WARN (4xx),
 // @log.desc: ERROR (>=500).
 func wrapHandler(h echo.HandlerFunc, logger *slog.Logger) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		start := time.Now()
 		isHTMX := IsHTMX(c)
 		err := h(c)
 
-		status := c.Response().Status
+		status, contentLength := 0, int64(0)
+		if r, _ := echo.UnwrapResponse(c.Response()); r != nil {
+			status, contentLength = r.Status, r.Size
+		}
 		level := slog.LevelInfo
 		if status >= 500 {
 			level = slog.LevelError
@@ -150,12 +153,12 @@ func wrapHandler(h echo.HandlerFunc, logger *slog.Logger) echo.HandlerFunc {
 		}
 
 		attrs := []slog.Attr{
-			slog.String("type", "v2.request"),               // @log.field: Event type identifier
-			slog.String("path", c.Request().URL.Path),       // @log.field: Request URL path
-			slog.Bool("htmx", isHTMX),                       // @log.field: Whether the request carries HX-Request
-			slog.Int("status", status),                      // @log.field: HTTP status code
-			slog.Duration("duration", time.Since(start)),    // @log.field: Request duration
-			slog.Int64("content_length", c.Response().Size), // @log.field: Response body size in bytes
+			slog.String("type", "v2.request"),            // @log.field: Event type identifier
+			slog.String("path", c.Request().URL.Path),    // @log.field: Request URL path
+			slog.Bool("htmx", isHTMX),                    // @log.field: Whether the request carries HX-Request
+			slog.Int("status", status),                   // @log.field: HTTP status code
+			slog.Duration("duration", time.Since(start)), // @log.field: Request duration
+			slog.Int64("content_length", contentLength),  // @log.field: Response body size in bytes
 		}
 		if isHTMX {
 			attrs = append(attrs,
@@ -174,7 +177,7 @@ func wrapHandler(h echo.HandlerFunc, logger *slog.Logger) echo.HandlerFunc {
 }
 
 // IsHTMX reports whether the request carries the HX-Request header.
-func IsHTMX(c echo.Context) bool {
+func IsHTMX(c *echo.Context) bool {
 	return strings.EqualFold(c.Request().Header.Get("HX-Request"), "true")
 }
 

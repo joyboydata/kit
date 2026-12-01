@@ -69,7 +69,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	v2 "github.com/joyboydata/kit/hxkit/v2"
 )
@@ -309,7 +309,6 @@ func Start(cfg Config) (*Env, error) {
 	h.describeFn = built.Describe
 
 	e := echo.New()
-	e.HideBanner = true
 	h.mount.App.Register(e)
 	e.GET("/_control/state", h.serveGetState)
 	e.PUT("/_control/state", h.servePutState)
@@ -501,11 +500,11 @@ func (h *harness) lookup(name string) External {
 	return nil
 }
 
-func (h *harness) serveGetState(c echo.Context) error {
+func (h *harness) serveGetState(c *echo.Context) error {
 	return c.JSON(http.StatusOK, h.describe())
 }
 
-func (h *harness) servePutState(c echo.Context) error {
+func (h *harness) servePutState(c *echo.Context) error {
 	var req struct {
 		Scenario string `json:"scenario"`
 	}
@@ -519,7 +518,7 @@ func (h *harness) servePutState(c echo.Context) error {
 }
 
 // servePostSeed is the compat alias for PUT /_control/state.
-func (h *harness) servePostSeed(c echo.Context) error {
+func (h *harness) servePostSeed(c *echo.Context) error {
 	scenario := c.QueryParam("scenario")
 	if scenario == "" {
 		var req struct {
@@ -535,7 +534,7 @@ func (h *harness) servePostSeed(c echo.Context) error {
 	return c.JSON(http.StatusOK, h.report())
 }
 
-func (h *harness) serveScenarios(c echo.Context) error {
+func (h *harness) serveScenarios(c *echo.Context) error {
 	out := []string{}
 	for name := range h.seeds {
 		out = append(out, name)
@@ -544,7 +543,7 @@ func (h *harness) serveScenarios(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"scenarios": out})
 }
 
-func (h *harness) serveGetWorld(c echo.Context) error {
+func (h *harness) serveGetWorld(c *echo.Context) error {
 	out := map[string]any{}
 	for _, ext := range h.externals {
 		if ext != nil {
@@ -554,7 +553,7 @@ func (h *harness) serveGetWorld(c echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
-func (h *harness) serveGetWorldOne(c echo.Context) error {
+func (h *harness) serveGetWorldOne(c *echo.Context) error {
 	ext := h.lookup(c.Param("name"))
 	if ext == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "sandbox: unknown external"})
@@ -562,7 +561,7 @@ func (h *harness) serveGetWorldOne(c echo.Context) error {
 	return c.JSON(http.StatusOK, ext.State())
 }
 
-func (h *harness) servePutWorldOne(c echo.Context) error {
+func (h *harness) servePutWorldOne(c *echo.Context) error {
 	ext := h.lookup(c.Param("name"))
 	if ext == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "sandbox: unknown external"})
@@ -577,7 +576,7 @@ func (h *harness) servePutWorldOne(c echo.Context) error {
 	return c.JSON(http.StatusOK, ext.State())
 }
 
-func (h *harness) servePostFireOne(c echo.Context) error {
+func (h *harness) servePostFireOne(c *echo.Context) error {
 	ext := h.lookup(c.Param("name"))
 	if ext == nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "sandbox: unknown external"})

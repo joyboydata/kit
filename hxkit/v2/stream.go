@@ -10,16 +10,16 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Watch is the subscription seam for streams. It receives the request's
-// echo.Context so the app can read request state (e.g. auth.GetUser(c))
+// *echo.Context so the app can read request state (e.g. auth.GetUser(c))
 // to build per-user store subscriptions, and returns a channel signaled
 // on every state change plus an unsubscribe func the framework calls
 // when the SSE connection ends. Kit takes echo already; it still never
 // imports a datastore, operation log, or view package.
-type Watch func(c echo.Context) (<-chan struct{}, func())
+type Watch func(c *echo.Context) (<-chan struct{}, func())
 
 // Event is one named live region on a stream. Name must equal the
 // layout's sse-swap value: that string is the htmx-ext-sse contract
@@ -30,7 +30,7 @@ type Event struct {
 	Name      string
 	Subscribe Watch
 	Render    Handler
-	Resolve   func(c echo.Context) []Fired
+	Resolve   func(c *echo.Context) []Fired
 }
 
 // Fired is one resolved frame: the region to swap and what to put in
@@ -65,7 +65,7 @@ type Stream struct {
 	Replay   bool
 	Tick     time.Duration
 	Events   []Event
-	Terminal func(c echo.Context) (string, bool)
+	Terminal func(c *echo.Context) (string, bool)
 }
 
 // serveStream owns replay-on-connect, framing, flush, debounce, and
@@ -75,7 +75,7 @@ type Stream struct {
 // coalesce into a single flush. The loop ends when Terminal fires or
 // the client goes away.
 func (a App) serveStream(s Stream) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		if len(s.Events) == 0 {
 			return a.writeError(c, E(http.StatusNotFound, "stream has no events"))
 		}
@@ -87,7 +87,7 @@ func (a App) serveStream(s Stream) echo.HandlerFunc {
 		h.Set(echo.HeaderConnection, "keep-alive")
 		h.Set("X-Accel-Buffering", "no")
 
-		fl, ok := res.Writer.(http.Flusher)
+		fl, ok := res.(http.Flusher)
 		if !ok {
 			return a.writeError(c, E(http.StatusInternalServerError, "streaming unsupported"))
 		}
@@ -113,7 +113,7 @@ func (a App) serveStream(s Stream) echo.HandlerFunc {
 						continue
 					}
 					last[f.Name] = html
-					if err := writeFrame(res.Writer, f.Name, html); err != nil {
+					if err := writeFrame(res, f.Name, html); err != nil {
 						return true
 					}
 					fl.Flush()
@@ -121,7 +121,7 @@ func (a App) serveStream(s Stream) echo.HandlerFunc {
 			}
 			if s.Terminal != nil {
 				if url, ok := s.Terminal(c); ok {
-					if err := writeFrame(res.Writer, redirectEvent, url); err != nil {
+					if err := writeFrame(res, redirectEvent, url); err != nil {
 						return true
 					}
 					fl.Flush()
@@ -214,7 +214,7 @@ func (a App) serveStream(s Stream) echo.HandlerFunc {
 
 // resolveEvent computes one event's current frames. A set Resolve wins;
 // otherwise the static Render path degrades to a constant single frame.
-func resolveEvent(c echo.Context, ev *Event) []Fired {
+func resolveEvent(c *echo.Context, ev *Event) []Fired {
 	if ev.Resolve != nil {
 		return ev.Resolve(c)
 	}

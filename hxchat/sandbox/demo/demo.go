@@ -8,12 +8,13 @@ package demo
 import (
 	"context"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/joyboydata/kit/agui"
 	"github.com/joyboydata/kit/hxchat"
@@ -150,17 +151,21 @@ func SeedFailed(s *MemStore, thread string) {
 func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context) error) {
 	h := hxchat.New(store, ScriptRunner{}, hxchat.Options{Path: "/chat/:thread"})
 
-	page := v2.Representation{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+	page := v2.Representation{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 		tid := c.Param("thread")
-		tags := []hxchat.Mount{{ThreadID: tid}}
+		tags := []hxchat.Mount{{ThreadID: tid, Theme: "comic"}}
 		if c.QueryParam("two") != "" {
-			tags = append(tags, hxchat.Mount{ThreadID: tid, Prefix: tid + "-b"})
+			tags = append(tags, hxchat.Mount{ThreadID: tid, Prefix: tid + "-b", Theme: "comic"})
 		}
 		return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
 			if _, err := io.WriteString(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>hxchat demo</title>`); err != nil {
 				return err
 			}
 			if err := h.Head().Render(ctx, w); err != nil {
+				return err
+			}
+			// THROWAWAY B-demo only: apliq comic skin over stock markup.
+			if _, err := io.WriteString(w, `<link rel="stylesheet" href="http://127.0.0.1:8090/apliq-theme.css">`); err != nil {
 				return err
 			}
 			if _, err := io.WriteString(w, `</head><body>`); err != nil {
@@ -170,6 +175,22 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 				if err := h.Tag(m).Render(ctx, w); err != nil {
 					return err
 				}
+			}
+			// THROWAWAY B-demo only: Enter-to-send (Shift+Enter = newline),
+			// mirroring the builder's textarea onkeydown. Stock
+			// DefaultComposerView has no key handling — production widget
+			// needs this in element.js or the composer slot.
+			if _, err := io.WriteString(w, `<script>document.addEventListener('keydown',function(e){var t=e.target;if(t&&t.name==='text'&&t.tagName==='TEXTAREA'&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();var f=t.closest('form');if(f)f.requestSubmit();}});</script>`); err != nil {
+				return err
+			}
+			// THROWAWAY B-demo only: auto-scroll. Tracks per-thread
+			// near-bottom; MutationObserver on frame swaps sticks to bottom
+			// only if the user was already there (never yanks them up).
+			if _, err := io.WriteString(w, `<script>(function(){var TH=120;document.querySelectorAll('chat-thread').forEach(function(thread){var near=true;function box(){return thread.querySelector('[data-chat-region="messages"]');}thread.addEventListener('scroll',function(e){var b=box();if(b&&e.target===b){near=b.scrollHeight-b.scrollTop-b.clientHeight<TH;}},true);function stick(){var b=box();if(b&&near){b.scrollTop=b.scrollHeight;}}new MutationObserver(stick).observe(thread,{childList:true,subtree:true});requestAnimationFrame(stick);setTimeout(stick,400);});})();</script>`); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(w, `<script>(function(){document.querySelectorAll('chat-thread').forEach(function(thread){thread.addEventListener('submit',function(e){var f=e.target;if(!(f instanceof HTMLFormElement))return;var fd=new FormData(f);var text=(fd.get('text')||'').toString().trim();if(!text)return;var box=thread.querySelector('[data-chat-region="messages"]');if(box){var div=document.createElement('div');div.className='hxchat-msg';div.setAttribute('data-role','user');div.setAttribute('data-pending','');var pa=document.createElement('p');pa.textContent=text;div.appendChild(pa);box.appendChild(div);box.scrollTop=box.scrollHeight;}var ta=f.querySelector('textarea[name="text"]');if(ta)setTimeout(function(){ta.value='';},0);},true);});})();</script>`); err != nil {
+				return err
 			}
 			_, err := io.WriteString(w, `</body></html>`)
 			return err
@@ -185,6 +206,27 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 	}
 
 	seeds := map[string]func(ctx context.Context) error{
+		"full": func(context.Context) error {
+			store.Reset()
+			for i := 1; i <= 15; i++ {
+				n := strconv.Itoa(i)
+				l := agui.NewLog("t1")
+				em := agui.NewEmitter(l)
+				rid, uid, aid := "r-seed-"+n, "m-seed-u-"+n, "m-seed-a-"+n
+				_ = em.StartRun(agui.RunInput{ThreadID: "t1", RunID: rid, Message: agui.Message{ID: uid, Role: "user", Text: "question " + n}})
+				_ = em.StartText(uid, "user")
+				_ = em.WriteText(uid, "question "+n+" — lorem ipsum dolor sit amet")
+				_ = em.EndText(uid)
+				_ = em.StartText(aid, "assistant")
+				_ = em.WriteText(aid, "answer "+n+" — consectetur adipiscing elit, sed do eiusmod tempor")
+				_ = em.EndText(aid)
+				_ = em.FinishRun(nil, "stub")
+				for _, e := range l.List() {
+					_, _ = store.Append("t1", e)
+				}
+			}
+			return nil
+		},
 		"empty": func(context.Context) error {
 			store.Reset()
 			return nil

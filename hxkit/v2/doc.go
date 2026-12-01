@@ -12,7 +12,7 @@ error carrying a status code); the framework decides full-page vs
 fragment rendering, redirect conventions, error wire shape, and SSE
 framing. The Watch seam keeps kit independent of any
 datastore: the app adapts its stores to Watch at the call site,
-reading request state (such as the auth user) from echo.Context.
+reading request state (such as the auth user) from *echo.Context.
 
 Sub-paths (Mutation.Path, Stream.Path) are always relative to the
 resource path: a leading "/" is stripped and "" means the resource

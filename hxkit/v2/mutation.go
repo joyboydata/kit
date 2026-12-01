@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Mutation result commands. Handlers return these as components; the
@@ -52,7 +52,7 @@ func (holdResult) Render(context.Context, io.Writer) error { return nil }
 // serveMutation runs a write endpoint. Errors follow App policy; results
 // follow the command each handler returned.
 func (a App) serveMutation(res Resource, m Mutation) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		if m.Handler == nil {
 			return a.writeError(c, E(http.StatusInternalServerError, "missing handler"))
 		}
@@ -88,7 +88,7 @@ func (a App) serveMutation(res Resource, m Mutation) echo.HandlerFunc {
 	}
 }
 
-func hold(c echo.Context, htmx bool) error {
+func hold(c *echo.Context, htmx bool) error {
 	if htmx {
 		return c.NoContent(http.StatusOK)
 	}

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	v2 "github.com/joyboydata/kit/hxkit/v2"
 	sandbox "github.com/joyboydata/kit/sandbox"
@@ -33,7 +33,7 @@ func stubApp() v2.App {
 			{
 				Path: "/",
 				Representations: []v2.Representation{
-					{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("hello"), nil
 					}},
 				},
@@ -113,7 +113,7 @@ func testConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox
 			Mount: sandbox.Mount{
 				App: stubApp(),
 				Extra: func(e *echo.Echo) {
-					e.POST("/hook", func(c echo.Context) error {
+					e.POST("/hook", func(c *echo.Context) error {
 						hookMu.Lock()
 						*hookSeen = c.Request().Host
 						hookMu.Unlock()
@@ -352,7 +352,7 @@ func TestOpenFirstCapture(t *testing.T) {
 						{
 							Path: "/",
 							Representations: []v2.Representation{
-								{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+								{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 									raw, err := os.ReadFile(filepath.Join(st.dirs.Data, "marker.txt"))
 									marker := "missing"
 									if err == nil {
@@ -454,10 +454,10 @@ func TestExtraRawHatch(t *testing.T) {
 	keep := st.Mount.Extra
 	st.Mount.Extra = func(e *echo.Echo) {
 		keep(e)
-		e.Any("/files/*", func(c echo.Context) error {
+		e.Any("/files/*", func(c *echo.Context) error {
 			return c.String(http.StatusOK, "file:"+c.Param("*"))
 		})
-		e.GET("/whoami", func(c echo.Context) error {
+		e.GET("/whoami", func(c *echo.Context) error {
 			return c.String(http.StatusOK, c.Request().Host)
 		})
 	}
@@ -504,12 +504,12 @@ func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.
 	mount.Extra = func(e *echo.Echo) {
 		keep(e)
 		// Pay-page-like GET: app page served beside the control plane.
-		e.GET("/pay/:id", func(c echo.Context) error {
+		e.GET("/pay/:id", func(c *echo.Context) error {
 			return c.HTML(http.StatusOK, "<h1>checkout for "+c.Param("id")+"</h1>")
 		})
 		// Activate-like POST: world behavior through External methods
 		// only — Set marks active, Fire delivers the webhook.
-		e.POST("/pay/activate", func(c echo.Context) error {
+		e.POST("/pay/activate", func(c *echo.Context) error {
 			var req struct {
 				Email string `json:"email"`
 				Host  string `json:"host"`
@@ -728,7 +728,7 @@ func TestDynamicControlParity(t *testing.T) {
 					Mount: sandbox.Mount{
 						App: stubApp(),
 						Extra: func(e *echo.Echo) {
-							e.POST("/hook", func(c echo.Context) error {
+							e.POST("/hook", func(c *echo.Context) error {
 								hookMu.Lock()
 								hookSeen = c.Request().Host
 								hookMu.Unlock()

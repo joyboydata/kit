@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/joyboydata/kit/agui"
 	v2 "github.com/joyboydata/kit/hxkit/v2"
@@ -64,8 +64,8 @@ type Mount struct {
 type Options struct {
 	Path     string
 	Tick     time.Duration
-	ThreadID func(c echo.Context) string
-	Prefix   func(c echo.Context) string
+	ThreadID func(c *echo.Context) string
+	Prefix   func(c *echo.Context) string
 	Theme    string
 
 	RenderThread   func(m Mount, msgs []agui.Message) templ.Component
@@ -155,7 +155,7 @@ func (c *Chat) Resource() []v2.Resource {
 
 // threadID resolves the thread for a request: the option, else the
 // :thread param, else :id, else ?thread=.
-func (c *Chat) threadID(ctx echo.Context) string {
+func (c *Chat) threadID(ctx *echo.Context) string {
 	if c.opts.ThreadID != nil {
 		return c.opts.ThreadID(ctx)
 	}
@@ -172,7 +172,7 @@ func (c *Chat) threadID(ctx echo.Context) string {
 // element reports the prefix attribute Tag rendered, so each mount's
 // frames match its own markup), else the option, else the sanitized
 // thread ID — the same default Tag applies.
-func (c *Chat) prefix(ctx echo.Context, threadID string) string {
+func (c *Chat) prefix(ctx *echo.Context, threadID string) string {
 	if v := ctx.QueryParam("prefix"); v != "" {
 		return v
 	}
@@ -200,7 +200,7 @@ func SanitizePrefix(threadID string) string {
 }
 
 // mountFor builds the Mount for a request thread.
-func (c *Chat) mountFor(ctx echo.Context, threadID string) Mount {
+func (c *Chat) mountFor(ctx *echo.Context, threadID string) Mount {
 	return Mount{ThreadID: threadID, Prefix: c.prefix(ctx, threadID), Theme: c.opts.Theme}
 }
 
@@ -217,7 +217,7 @@ func newID(prefix string) string {
 // serveThread renders the ?view=thread fragment: the four regions with
 // the lock derived from the current log. EmbedOnly keeps direct visits
 // a 404; the page embeds this HTML inside Tag instead.
-func (c *Chat) serveThread(ctx echo.Context) (templ.Component, error) {
+func (c *Chat) serveThread(ctx *echo.Context) (templ.Component, error) {
 	threadID := c.threadID(ctx)
 	m := c.mountFor(ctx, threadID)
 	events := c.store.List(threadID)
@@ -228,7 +228,7 @@ func (c *Chat) serveThread(ctx echo.Context) (templ.Component, error) {
 // serveMessages appends the user turn, opens the run synchronously so
 // the stream sees it before Hold returns, then executes async. It
 // returns Hold: the stream pushes truth, the POST carries none.
-func (c *Chat) serveMessages(ctx echo.Context) (templ.Component, error) {
+func (c *Chat) serveMessages(ctx *echo.Context) (templ.Component, error) {
 	threadID := c.threadID(ctx)
 	text := strings.TrimSpace(ctx.FormValue("text"))
 	if text == "" {
@@ -322,14 +322,14 @@ func (c *Chat) forward(threadID string, runLog *agui.Log, done <-chan struct{}, 
 // watch subscribes the stream to the thread. Store.Append signals on
 // every write (including forwarded runner events), so one subscription
 // wakes both user turns and streamed chunks.
-func (c *Chat) watch(ctx echo.Context) (<-chan struct{}, func()) {
+func (c *Chat) watch(ctx *echo.Context) (<-chan struct{}, func()) {
 	return c.store.Subscribe(c.threadID(ctx))
 }
 
 // resolve folds the thread into one frame per region. Frame names carry
 // the connection ns (?hxchatns=, minted per element instance), so two
 // mounts on one page swap only their own regions.
-func (c *Chat) resolve(ctx echo.Context) []v2.Fired {
+func (c *Chat) resolve(ctx *echo.Context) []v2.Fired {
 	threadID := c.threadID(ctx)
 	m := c.mountFor(ctx, threadID)
 	ns := frameNS(m.Prefix, ctx.QueryParam("hxchatns"))
@@ -356,7 +356,7 @@ func (c *Chat) resolve(ctx echo.Context) []v2.Fired {
 // once per run. The redirect frame carries no URL; the element treats
 // close with an unlocked composer as rest, with a locked one as a
 // drop to redial.
-func (c *Chat) terminal(ctx echo.Context) (string, bool) {
+func (c *Chat) terminal(ctx *echo.Context) (string, bool) {
 	events := c.store.List(c.threadID(ctx))
 	if len(events) == 0 {
 		return "", false

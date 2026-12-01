@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 type streamState struct {
@@ -49,7 +49,7 @@ func streamApp(st *streamState, fire chan struct{}, tick time.Duration) App {
 			{
 				Path: "/things",
 				Representations: []Representation{
-					{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("things"), nil
 					}},
 				},
@@ -61,10 +61,10 @@ func streamApp(st *streamState, fire chan struct{}, tick time.Duration) App {
 						Events: []Event{
 							{
 								Name: "things",
-								Subscribe: func(c echo.Context) (<-chan struct{}, func()) {
+								Subscribe: func(c *echo.Context) (<-chan struct{}, func()) {
 									return fire, st.markUnsubbed
 								},
-								Render: func(c echo.Context) (templ.Component, error) {
+								Render: func(c *echo.Context) (templ.Component, error) {
 									return text(st.get()), nil
 								},
 							},
@@ -152,7 +152,7 @@ func TestStreamSplitsMultilineData(t *testing.T) {
 func TestStreamWithoutEvents404s(t *testing.T) {
 	app := App{Resources: []Resource{{
 		Path: "/empty",
-		Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+		Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 			return text("x"), nil
 		}}},
 		Streams: []Stream{{Path: "events"}},
@@ -173,7 +173,7 @@ func dynApp(st *dynState, fire chan struct{}) App {
 	return App{
 		Resources: []Resource{{
 			Path: "/rev",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				return text("rev"), nil
 			}}},
 			Streams: []Stream{{
@@ -182,17 +182,17 @@ func dynApp(st *dynState, fire chan struct{}) App {
 				Tick:   st.tick,
 				Events: []Event{{
 					Name: "rev",
-					Subscribe: func(c echo.Context) (<-chan struct{}, func()) {
+					Subscribe: func(c *echo.Context) (<-chan struct{}, func()) {
 						return fire, st.markUnsubbed
 					},
-					Resolve: func(c echo.Context) []Fired {
+					Resolve: func(c *echo.Context) []Fired {
 						return []Fired{
 							{Name: "rev", Component: text(st.get())},
 							{Name: "side", Component: text("side:" + st.get())},
 						}
 					},
 				}},
-				Terminal: func(c echo.Context) (string, bool) {
+				Terminal: func(c *echo.Context) (string, bool) {
 					if st.redirect != "" {
 						return st.redirect, true
 					}

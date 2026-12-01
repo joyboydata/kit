@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Handler renders one representation, mutation result, or stream event.
@@ -14,7 +14,7 @@ import (
 // code (see Error). A nil component with a nil error is a framework 500:
 // representations always owe the client a body; mutations use nil to ask
 // for a 303 back to the resource path.
-type Handler func(c echo.Context) (templ.Component, error)
+type Handler func(c *echo.Context) (templ.Component, error)
 
 // Error is how a Handler reports a status code plus a message. The
 // framework maps it onto the canonical HTMX wire shape (see Errors), so
@@ -37,8 +37,10 @@ func E(code int, message string) *Error {
 }
 
 // statusFromErr extracts the wire status code and message from a Handler
-// error. It accepts *Error and *echo.HTTPError; anything else is a 500
-// so handler bugs never leak details under a misleading code.
+// error. It accepts *Error and *echo.HTTPError; router sentinels (which
+// are no longer *echo.HTTPError in v5) resolve via echo.StatusCode;
+// anything else is a 500 so handler bugs never leak details under a
+// misleading code.
 func statusFromErr(err error) (int, string) {
 	var he *Error
 	if errors.As(err, &he) && he != nil {
@@ -46,7 +48,10 @@ func statusFromErr(err error) (int, string) {
 	}
 	var ehe *echo.HTTPError
 	if errors.As(err, &ehe) && ehe != nil {
-		return normalizeCode(ehe.Code), fmt.Sprintf("%v", ehe.Message)
+		return normalizeCode(ehe.Code), ehe.Message
+	}
+	if code := echo.StatusCode(err); code != 0 {
+		return normalizeCode(code), http.StatusText(code)
 	}
 	return http.StatusInternalServerError, "internal error"
 }

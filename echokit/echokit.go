@@ -12,7 +12,7 @@
 //
 //	import (
 //	    "github.com/joyboydata/kit/echokit"
-//	    "github.com/labstack/echo/v4"
+//	    "github.com/labstack/echo/v5"
 //	)
 //
 //	func NewMyRoutes(deps Deps) echokit.Group {
@@ -53,7 +53,7 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // OpenAPI holds documentation metadata for a single API route.

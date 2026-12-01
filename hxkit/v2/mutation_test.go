@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func cmdApp() App {
@@ -17,20 +17,20 @@ func cmdApp() App {
 		Layout: shell,
 		Resources: []Resource{{
 			Path: "/files",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				return text("files"), nil
 			}}},
 			Mutations: []Mutation{
-				{Path: "go", Handler: func(c echo.Context) (templ.Component, error) {
+				{Path: "go", Handler: func(c *echo.Context) (templ.Component, error) {
 					return RedirectTo("/files?view=done"), nil
 				}},
-				{Path: "swap", Handler: func(c echo.Context) (templ.Component, error) {
+				{Path: "swap", Handler: func(c *echo.Context) (templ.Component, error) {
 					return SwapWith(text("<li>new</li>")), nil
 				}},
-				{Path: "del", Handler: func(c echo.Context) (templ.Component, error) {
+				{Path: "del", Handler: func(c *echo.Context) (templ.Component, error) {
 					return Hold(), nil
 				}},
-				{Path: "nil", Handler: func(c echo.Context) (templ.Component, error) {
+				{Path: "nil", Handler: func(c *echo.Context) (templ.Component, error) {
 					return nil, nil
 				}},
 			},

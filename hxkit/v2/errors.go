@@ -10,7 +10,7 @@ import (
 	"net/url"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Errors is the canonical per-code HTMX wire map, configured once per
@@ -35,8 +35,8 @@ func (e Errors) loginPath() string {
 // HandleError adapts the App's error policy to echo.HTTPErrorHandler
 // for errors Echo catches outside v2 handlers (unknown routes, binds,
 // middleware aborts). Committed responses pass through untouched.
-func (a App) HandleError(err error, c echo.Context) {
-	if c.Response().Committed {
+func (a App) HandleError(c *echo.Context, err error) {
+	if r, _ := echo.UnwrapResponse(c.Response()); r != nil && r.Committed {
 		return
 	}
 	_ = a.writeError(c, err)
@@ -46,7 +46,7 @@ func (a App) HandleError(err error, c echo.Context) {
 // (non-HTMX) visits get the same semantics without HTMX headers: a 303
 // to login for 402, a layout-wrapped alert for 4xx, a generic message
 // for 5xx.
-func (a App) writeError(c echo.Context, err error) error {
+func (a App) writeError(c *echo.Context, err error) error {
 	code, msg := statusFromErr(err)
 	htmx := IsHTMX(c)
 
@@ -100,7 +100,7 @@ func alertFragment(title, message string) templ.Component {
 	})
 }
 
-func renderComponent(c echo.Context, status int, t templ.Component) error {
+func renderComponent(c *echo.Context, status int, t templ.Component) error {
 	var buf bytes.Buffer
 	if err := t.Render(c.Request().Context(), &buf); err != nil {
 		return c.String(http.StatusInternalServerError, "failed to render template")

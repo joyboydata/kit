@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func TestRoutesMirrorsRegister(t *testing.T) {
@@ -16,24 +16,24 @@ func TestRoutesMirrorsRegister(t *testing.T) {
 		Resources: []Resource{
 			{
 				Path: "/apps",
-				Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+				Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 					return text("apps"), nil
 				}}},
 				Mutations: []Mutation{
-					{Path: "save", Handler: func(c echo.Context) (templ.Component, error) {
+					{Path: "save", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("x"), nil
 					}},
-					{Method: http.MethodPatch, Path: "/:id", Handler: func(c echo.Context) (templ.Component, error) {
+					{Method: http.MethodPatch, Path: "/:id", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("x"), nil
 					}},
-					{Method: http.MethodDelete, Path: "files/:name", Handler: func(c echo.Context) (templ.Component, error) {
+					{Method: http.MethodDelete, Path: "files/:name", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("x"), nil
 					}},
 				},
 				Streams: []Stream{
 					{Path: "events", Events: []Event{{
 						Name:   "apps",
-						Render: func(c echo.Context) (templ.Component, error) { return text("x"), nil },
+						Render: func(c *echo.Context) (templ.Component, error) { return text("x"), nil },
 					}}},
 				},
 			},
@@ -43,7 +43,7 @@ func TestRoutesMirrorsRegister(t *testing.T) {
 				Streams: []Stream{
 					{Path: "", Events: []Event{{
 						Name:   "status",
-						Render: func(c echo.Context) (templ.Component, error) { return text("x"), nil },
+						Render: func(c *echo.Context) (templ.Component, error) { return text("x"), nil },
 					}}},
 				},
 			},
@@ -77,12 +77,12 @@ func TestRoutesMirrorsRegister(t *testing.T) {
 	e := echo.New()
 	app.Register(e)
 	echoRoutes := map[string]bool{}
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		echoRoutes[r.Method+" "+r.Path] = true
 	}
 	for k := range got {
 		if !echoRoutes[k] {
-			t.Fatalf("echo missing route %q; echo has %v", k, e.Routes())
+			t.Fatalf("echo missing route %q; echo has %v", k, e.Router().Routes())
 		}
 	}
 }

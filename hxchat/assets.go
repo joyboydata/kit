@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	v2 "github.com/joyboydata/kit/hxkit/v2"
 )
@@ -30,7 +30,7 @@ const (
 // pre-set Content-Type (Echo keeps a preset over its HTML default) and
 // immutable Cache-Control: the bytes are version-locked by the Go
 // module, so a far-future cache is safe.
-func serveAsset(c echo.Context) (templ.Component, error) {
+func serveAsset(c *echo.Context) (templ.Component, error) {
 	switch c.Param("file") {
 	case "element.js":
 		c.Response().Header().Set("Content-Type", "application/javascript")

@@ -18,13 +18,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func TestRegisterAddsNoCatchAll(t *testing.T) {
 	e := echo.New()
 	testApp().Register(e)
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		if strings.Contains(r.Path, "/*") {
 			t.Fatalf("v2 must not register a catch-all; found %s %s", r.Method, r.Path)
 		}
@@ -35,7 +35,7 @@ func TestRegisterAddsNoCatchAll(t *testing.T) {
 func TestRouteNotFoundEscapeHatchCoexists(t *testing.T) {
 	e := echo.New()
 	testApp().Register(e)
-	e.RouteNotFound("/*", func(c echo.Context) error {
+	e.RouteNotFound("/*", func(c *echo.Context) error {
 		return c.HTML(http.StatusNotFound, "<main>branded 404</main>")
 	})
 

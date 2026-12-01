@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 var errBoom = errors.New("plain failure")
@@ -19,7 +19,7 @@ func errApp() App {
 			{
 				Path: "/r",
 				Representations: []Representation{
-					{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 						switch c.QueryParam("fail") {
 						case "pay":
 							return nil, E(http.StatusPaymentRequired, "login again")

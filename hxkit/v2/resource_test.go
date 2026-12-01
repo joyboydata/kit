@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func text(s string) templ.Component {
@@ -39,27 +39,27 @@ func testApp() App {
 			{
 				Path: "/apps",
 				Representations: []Representation{
-					{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("<ul>list</ul>"), nil
 					}},
-					{Name: "cards", Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "cards", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("<div>cards</div>"), nil
 					}},
-					{Name: "dialog", EmbedOnly: true, Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "dialog", EmbedOnly: true, Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("<dialog>hi</dialog>"), nil
 					}},
-					{Name: "boom", Handler: func(c echo.Context) (templ.Component, error) {
+					{Name: "boom", Handler: func(c *echo.Context) (templ.Component, error) {
 						return nil, E(http.StatusNotFound, "no such app")
 					}},
 				},
 				Mutations: []Mutation{
-					{Path: "save", Handler: func(c echo.Context) (templ.Component, error) {
+					{Path: "save", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("<li>saved</li>"), nil
 					}},
-					{Path: "gone", Handler: func(c echo.Context) (templ.Component, error) {
+					{Path: "gone", Handler: func(c *echo.Context) (templ.Component, error) {
 						return nil, nil
 					}},
-					{Path: "/absolute", Handler: func(c echo.Context) (templ.Component, error) {
+					{Path: "/absolute", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("abs"), nil
 					}},
 				},

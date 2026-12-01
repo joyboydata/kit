@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func TestNormalizeCodeBoundaries(t *testing.T) {
@@ -41,7 +41,7 @@ func edgeApp(code int, msg string) App {
 		Layout: shell,
 		Resources: []Resource{{
 			Path: "/r",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				return nil, E(code, msg)
 			}}},
 		}},
@@ -175,7 +175,7 @@ func TestEchoHTTPErrorEdges(t *testing.T) {
 		Layout: shell,
 		Resources: []Resource{{
 			Path: "/r",
-			Representations: []Representation{{Name: "", Handler: func(c echo.Context) (templ.Component, error) {
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 				switch c.QueryParam("fail") {
 				case "nf":
 					return nil, echo.NewHTTPError(http.StatusNotFound, "gone-thing")

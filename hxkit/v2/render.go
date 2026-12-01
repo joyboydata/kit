@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/a-h/templ"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // Render buffers a templ.Component, renders it with the request context,
@@ -19,7 +19,7 @@ import (
 //   - HTMX requests receive an error fragment (suitable for swapping into a
 //     notification area).
 //   - Full-page requests receive a plain text error message.
-func Render(c echo.Context, status int, t templ.Component) error {
+func Render(c *echo.Context, status int, t templ.Component) error {
 	var buf bytes.Buffer
 	if err := t.Render(c.Request().Context(), &buf); err != nil {
 		if IsHTMX(c) {
