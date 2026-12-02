@@ -106,11 +106,11 @@ create them before `Start`, close and remove them after.
 ## Shared state lives outside
 
 When handlers and seeds must close over the same stores, create them
-before `Start` — on throwaway dirs from `MkDirs` so parallel runs and
+before `Start` — on throwaway dirs from `ThrowawayDirs` so parallel runs and
 reseeds can't collide:
 
 ```go
-dirs, cleanup, err := sandbox.MkDirs()
+dirs, cleanup, err := sandbox.ThrowawayDirs()
 if err != nil {
     t.Fatal(err)
 }
@@ -129,7 +129,7 @@ env, err := sandbox.Start(mount,
 
 The same store object serves every reseed — runner subscriptions and
 handler captures never get swapped out, because nothing is reopened.
-`MkDirs` is a helper, not a harness contract: keep state in memory and
+`ThrowawayDirs` is a helper, not a harness contract: keep state in memory and
 skip it entirely.
 
 ## One port, one shape

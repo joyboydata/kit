@@ -10,7 +10,7 @@
 // current one for GET /_control/state, fakes are in-process Externals
 // behind GET /_control/world, and background starters run until Close.
 // State itself lives outside: stores are created, reset, and closed by
-// the caller (MkDirs provisions throwaway buckets for the common
+// the caller (ThrowawayDirs provisions throwaway buckets for the common
 // filesystem shape), and every seed starts by resetting them —
 // reseed reruns seeds, it never wipes anything itself.
 //
@@ -74,10 +74,18 @@ type Dirs struct {
 	Forks string
 }
 
-// MkDirs provisions throwaway buckets for stores that live on the
-// filesystem, returning them plus their cleanup. Callers that keep
-// state elsewhere skip it and manage their own lifetime.
-func MkDirs() (Dirs, func(), error) {
+// ThrowawayDirs provisions one fresh temp root shaped like the app's
+// data layout — Data for the database, Apps for live files, Forks for
+// build worktrees — and returns it as Dirs plus its cleanup. Call
+// cleanup (usually deferred) to remove the whole root: no residue
+// survives the run, and parallel runs can never share state because
+// each call mints its own root.
+//
+// Use it when stores live on the filesystem (bbolt, worktrees) and
+// must die with the run. Skip it when state lives elsewhere —
+// in-memory maps, an external service — and manage that lifetime
+// yourself; Start never requires Dirs.
+func ThrowawayDirs() (Dirs, func(), error) {
 	root, err := os.MkdirTemp("", "sandbox-*")
 	if err != nil {
 		return Dirs{}, nil, err
@@ -177,7 +185,7 @@ type Env struct {
 
 // Start boots the mount in-process on an ephemeral port and serves
 // it until Close. State lives outside: the caller creates, resets, and
-// closes its stores (MkDirs provisions throwaway buckets for the common
+// closes its stores (ThrowawayDirs provisions throwaway buckets for the common
 // filesystem shape); Start only registers, seeds, and serves.
 func Start(mount Mount, opts ...Option) (*Env, error) {
 	var cfg options

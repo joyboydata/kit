@@ -318,19 +318,19 @@ func (s *captureStore) set(msg string) {
 }
 
 // TestAdjacentState proves the adjacent pattern: the caller opens state
-// once from MkDirs buckets and builds the mount closing over it.
+// once from ThrowawayDirs buckets and builds the mount closing over it.
 // Reseed reruns seeds on the same store — never reopening, never
 // closing it — and the harness-owned marker file survives because the
 // harness wipes nothing.
 func TestAdjacentState(t *testing.T) {
-	dirs, cleanup, err := sandbox.MkDirs()
+	dirs, cleanup, err := sandbox.ThrowawayDirs()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	for _, dir := range []string{dirs.Data, dirs.Apps, dirs.Forks} {
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-			t.Fatalf("MkDirs missing dir %s", dir)
+			t.Fatalf("ThrowawayDirs missing dir %s", dir)
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dirs.Data, "marker.txt"), []byte("kit-dirs"), 0o644); err != nil {
@@ -370,7 +370,7 @@ func TestAdjacentState(t *testing.T) {
 	defer env.Close()
 	client := env.WebClient()
 
-	// Handler sees caller-opened state plus the MkDirs marker file.
+	// Handler sees caller-opened state plus the ThrowawayDirs marker file.
 	if code, body := get(t, client, env.BaseURL+"/"); code != http.StatusOK || body != "open-created|kit-dirs" {
 		t.Fatalf("GET / = %d %q, want caller-opened state", code, body)
 	}
