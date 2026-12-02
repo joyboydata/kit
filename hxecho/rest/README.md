@@ -250,6 +250,20 @@ default), identical frames dedup, render errors skip the frame without
 killing the connection, and `Terminal` emits a `redirect` frame then
 closes. A stream with no events 404s; a missing flusher 500s.
 
+## Trying it
+
+`hxecho/rest/sandbox` is a runnable tour of everything above — a
+notes app with named views, an `EmbedOnly` dialog, all three mutation
+commands, error shapes, and a two-region stream:
+
+```bash
+go run ./hxecho/rest/example/serve -seed full
+```
+
+Open the printed URL, click through views, post/delete/publish, break
+it with `locked`/`boom`, watch the clock tick. The sandbox test boots
+the same mount, so the demo and the gate cannot drift apart.
+
 ## Rules
 
 - Sub-paths are always relative — a leading `/` is stripped, `""`

@@ -1,11 +1,11 @@
 # hxchat browser cases — agent-executed, driver-gated, same seeds as the
-# serve harness (hxchat/sandbox/serve). Programmatic gates live in Go
-# (hxchat/chat_test.go: serve contract, mutations, streams, goldens);
+# serve harness (hxecho/chatagent/example/serve). Programmatic gates live in Go
+# (hxecho/chatagent/chat_test.go: serve contract, mutations, streams, goldens);
 # these rows prove user-observable behavior in a real headless browser
 # with JavaScript enabled — never curl, never a raw HTTP client.
 #
 # RUNNER CONTRACT (the executor is an agent with browser tools):
-# - Boot: `go run ./hxchat/sandbox/serve` from the kit root — prints the
+# - Boot: `go run ./hxecho/chatagent/example/serve` from the kit root — prints the
 #   base URL on stdout; drive that. Ctrl-C tears it down.
 # - Reseed before each row: PUT /_control/state {"scenario":"<seed>"}.
 #   Seeds are deterministic: "empty" (no events), "history" (one

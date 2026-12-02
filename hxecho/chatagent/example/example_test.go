@@ -1,4 +1,4 @@
-package sandbox_test
+package example_test
 
 import (
 	"io"
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joyboydata/kit/hxecho/chatagent/sandbox/demo"
+	"github.com/joyboydata/kit/hxecho/chatagent/example/demo"
 	sandbox "github.com/joyboydata/kit/sandbox"
 )
 

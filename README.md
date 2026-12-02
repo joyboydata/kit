@@ -8,7 +8,7 @@ in-process sandbox for end-to-end tests.
 Requires Go 1.27+. Install a package, not the repo — the mains are
 code generators (`echokit/cmd/openapigen`, `echokit/cmd/piextgen`,
 `logkit/cmd/logdoc`) plus the chatagent demo server
-(`hxecho/chatagent/sandbox/serve`):
+(`hxecho/chatagent/example/serve`):
 
 ```bash
 go get github.com/joyboydata/kit/hxecho/rest
