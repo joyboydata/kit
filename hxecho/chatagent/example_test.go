@@ -13,16 +13,16 @@ import (
 	"github.com/joyboydata/kit/hxecho/chatagent"
 )
 
-// stubBackend is a minimal in-memory Backend for the examples.
+// stubAgui is a minimal in-memory Agui for the examples.
 // SendInput answers inline; Transcript reads the log; Stream is empty.
-type stubBackend struct {
+type stubAgui struct {
 	mu     sync.Mutex
 	events map[string][]agui.Event
 }
 
-func newStubBackend() *stubBackend { return &stubBackend{events: map[string][]agui.Event{}} }
+func newStubAgui() *stubAgui { return &stubAgui{events: map[string][]agui.Event{}} }
 
-func (s *stubBackend) SendInput(ctx context.Context, in agui.RunInput) error {
+func (s *stubAgui) SendInput(ctx context.Context, in agui.RunInput) error {
 	runLog := agui.NewLog(in.ThreadID)
 	em := agui.NewEmitter(runLog)
 	if err := em.StartRun(in); err != nil {
@@ -43,20 +43,20 @@ func (s *stubBackend) SendInput(ctx context.Context, in agui.RunInput) error {
 	return nil
 }
 
-func (s *stubBackend) Transcript(threadID string) []agui.Event {
+func (s *stubAgui) Transcript(threadID string) []agui.Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]agui.Event(nil), s.events[threadID]...)
 }
 
-func (s *stubBackend) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
+func (s *stubAgui) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
 	out := make(chan agui.Event)
 	close(out)
 	return out, nil
 }
 
 func ExampleNew() {
-	h := chatagent.New(newStubBackend(), chatagent.Options{Path: "/chat/:thread"})
+	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
 	for _, r := range h.Resource() {
 		fmt.Println(r.Path)
 	}
@@ -66,7 +66,7 @@ func ExampleNew() {
 }
 
 func ExampleChat_Tag() {
-	h := chatagent.New(newStubBackend(), chatagent.Options{Path: "/chat/:thread"})
+	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
 	var b strings.Builder
 	if err := h.Tag("abc").Render(context.Background(), &b); err != nil {
 		panic(err)
@@ -77,7 +77,7 @@ func ExampleChat_Tag() {
 }
 
 func ExampleChat_Head() {
-	h := chatagent.New(newStubBackend(), chatagent.Options{Path: "/chat/:thread"})
+	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
 	var b strings.Builder
 	if err := h.Head().Render(context.Background(), &b); err != nil {
 		panic(err)
@@ -88,7 +88,7 @@ func ExampleChat_Head() {
 }
 
 func ExampleChat_StreamURL() {
-	h := chatagent.New(newStubBackend(), chatagent.Options{Path: "/chat/:thread"})
+	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
 	fmt.Println(h.StreamURL("abc"))
 	// Output:
 	// abc/stream

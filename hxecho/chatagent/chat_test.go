@@ -25,23 +25,23 @@ import (
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
-// memBackend is a Backend over an in-memory log: SendInput opens the
+// memAgui is an Agui over an in-memory log: SendInput opens the
 // run and executes the stub runner async, Transcript reads the log,
 // Stream replays the snapshot first and then live events, closing at
 // the run terminal.
-type memBackend struct {
+type memAgui struct {
 	mu     sync.Mutex
 	events map[string][]agui.Event
 	subs   map[string]map[chan struct{}]struct{}
 	run    func(ctx context.Context, in agui.RunInput, em *agui.Emitter) error
 }
 
-func newMemBackend(run func(ctx context.Context, in agui.RunInput, em *agui.Emitter) error) *memBackend {
-	return &memBackend{events: map[string][]agui.Event{}, subs: map[string]map[chan struct{}]struct{}{}, run: run}
+func newMemAgui(run func(ctx context.Context, in agui.RunInput, em *agui.Emitter) error) *memAgui {
+	return &memAgui{events: map[string][]agui.Event{}, subs: map[string]map[chan struct{}]struct{}{}, run: run}
 }
 
 // seed appends history directly (test setup, bypasses SendInput).
-func (s *memBackend) seed(threadID string, e agui.Event) {
+func (s *memAgui) seed(threadID string, e agui.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.ThreadID = threadID
@@ -55,7 +55,7 @@ func (s *memBackend) seed(threadID string, e agui.Event) {
 	}
 }
 
-func (s *memBackend) SendInput(ctx context.Context, in agui.RunInput) error {
+func (s *memAgui) SendInput(ctx context.Context, in agui.RunInput) error {
 	runLog := agui.NewLog(in.ThreadID)
 	em := agui.NewEmitter(runLog)
 	if err := em.StartRun(in); err != nil {
@@ -75,13 +75,13 @@ func (s *memBackend) SendInput(ctx context.Context, in agui.RunInput) error {
 	return nil
 }
 
-func (s *memBackend) Transcript(threadID string) []agui.Event {
+func (s *memAgui) Transcript(threadID string) []agui.Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]agui.Event(nil), s.events[threadID]...)
 }
 
-func (s *memBackend) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
+func (s *memAgui) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
 	s.mu.Lock()
 	ch := make(chan struct{}, 8)
 	if s.subs[threadID] == nil {
@@ -150,7 +150,7 @@ func isTerminal(evs []agui.Event) bool {
 // execute runs the stub runner while forwarding its log, then drains.
 // A returned error becomes FailRun when the runner left the run open,
 // so every run ends terminal and the stream closes.
-func (s *memBackend) execute(ctx context.Context, in agui.RunInput, em *agui.Emitter, runLog *agui.Log, sent int) {
+func (s *memAgui) execute(ctx context.Context, in agui.RunInput, em *agui.Emitter, runLog *agui.Log, sent int) {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -165,7 +165,7 @@ func (s *memBackend) execute(ctx context.Context, in agui.RunInput, em *agui.Emi
 	wg.Wait()
 }
 
-func (s *memBackend) drain(threadID string, runLog *agui.Log, sent int) int {
+func (s *memAgui) drain(threadID string, runLog *agui.Log, sent int) int {
 	evs := runLog.List()
 	if sent > len(evs) {
 		sent = len(evs)
@@ -177,7 +177,7 @@ func (s *memBackend) drain(threadID string, runLog *agui.Log, sent int) int {
 	return sent
 }
 
-func (s *memBackend) forward(threadID string, runLog *agui.Log, done <-chan struct{}, sent int) {
+func (s *memAgui) forward(threadID string, runLog *agui.Log, done <-chan struct{}, sent int) {
 	flush := func() {
 		sent = s.drain(threadID, runLog, sent)
 	}
@@ -331,7 +331,7 @@ func mustContain(t *testing.T, body, want string) {
 }
 
 func TestServeContract(t *testing.T) {
-	h := chatagent.New(newMemBackend(echoRunner), chatagent.Options{Path: "/chat/:thread"})
+	h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread"})
 	srv := serve(t, h)
 
 	t.Run("thread fragment is embed-only HTML", func(t *testing.T) {
@@ -452,7 +452,7 @@ func mustParseURL(t *testing.T, s string) *url.URL {
 func TestMutations(t *testing.T) {
 	t.Run("post returns hold for both callers", func(t *testing.T) {
 		for _, htmx := range []bool{true, false} {
-			h := chatagent.New(newMemBackend(echoRunner), chatagent.Options{Path: "/chat/:thread"})
+			h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread"})
 			srv := serve(t, h)
 			code, body := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, htmx)
 			want := 200
@@ -469,7 +469,7 @@ func TestMutations(t *testing.T) {
 	})
 
 	t.Run("empty text is a 400 naming the field", func(t *testing.T) {
-		h := chatagent.New(newMemBackend(echoRunner), chatagent.Options{Path: "/chat/:thread"})
+		h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread"})
 		srv := serve(t, h)
 		code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"  "}}, true)
 		if code != 400 {
@@ -486,7 +486,7 @@ func TestMutations(t *testing.T) {
 			<-release
 			return echoRunner(context.Background(), in, em)
 		}
-		h := chatagent.New(newMemBackend(blocking), chatagent.Options{Path: "/chat/:thread"})
+		h := chatagent.New(newMemAgui(blocking), chatagent.Options{Path: "/chat/:thread"})
 		srv := serve(t, h)
 
 		code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true)
@@ -512,7 +512,7 @@ func TestMutations(t *testing.T) {
 	})
 
 	t.Run("failed run renders error with retry", func(t *testing.T) {
-		h := chatagent.New(newMemBackend(failRunner), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := chatagent.New(newMemAgui(failRunner), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
 		code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true)
 		if code != 200 {
@@ -596,7 +596,7 @@ func collectFrames(t *testing.T, ch <-chan sseFrame, timeout time.Duration, want
 }
 
 // seedHistory writes one finished user/assistant turn into the store.
-func seedHistory(t *testing.T, s *memBackend, thread string) {
+func seedHistory(t *testing.T, s *memAgui, thread string) {
 	t.Helper()
 	l := agui.NewLog(thread)
 	em := agui.NewEmitter(l)
@@ -632,7 +632,7 @@ func seedHistory(t *testing.T, s *memBackend, thread string) {
 
 func TestStreams(t *testing.T) {
 	t.Run("replay converges on connect", func(t *testing.T) {
-		s := newMemBackend(echoRunner)
+		s := newMemAgui(echoRunner)
 		seedHistory(t, s, "t1")
 		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
@@ -653,7 +653,7 @@ func TestStreams(t *testing.T) {
 			<-release
 			return echoRunner(context.Background(), in, em)
 		}
-		h := chatagent.New(newMemBackend(blocking), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := chatagent.New(newMemAgui(blocking), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
 		if code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true); code != 200 {
 			t.Fatalf("code = %d", code)
@@ -681,7 +681,7 @@ func TestStreams(t *testing.T) {
 			<-release
 			return echoRunner(context.Background(), in, em)
 		}
-		s := newMemBackend(blocking)
+		s := newMemAgui(blocking)
 		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
 		if code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true); code != 200 {
@@ -707,7 +707,7 @@ func TestStreams(t *testing.T) {
 	})
 
 	t.Run("terminal closes after the run", func(t *testing.T) {
-		h := chatagent.New(newMemBackend(echoRunner), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
 		if code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true); code != 200 {
 			t.Fatalf("code = %d", code)
@@ -745,7 +745,7 @@ func TestStreams(t *testing.T) {
 	})
 
 	t.Run("connection prefix overrides the thread default", func(t *testing.T) {
-		s := newMemBackend(echoRunner)
+		s := newMemAgui(echoRunner)
 		seedHistory(t, s, "t1")
 		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
@@ -762,7 +762,7 @@ func TestStreams(t *testing.T) {
 	})
 
 	t.Run("ns isolates frame names", func(t *testing.T) {
-		s := newMemBackend(echoRunner)
+		s := newMemAgui(echoRunner)
 		seedHistory(t, s, "t1")
 		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
 		srv := serve(t, h)
@@ -781,7 +781,7 @@ func TestStreams(t *testing.T) {
 }
 
 func TestSlotOverride(t *testing.T) {
-	sCustom, sStock := newMemBackend(echoRunner), newMemBackend(echoRunner)
+	sCustom, sStock := newMemAgui(echoRunner), newMemAgui(echoRunner)
 	seedHistory(t, sCustom, "abc")
 	seedHistory(t, sStock, "abc")
 	decorated := chatagent.New(sCustom, chatagent.Options{

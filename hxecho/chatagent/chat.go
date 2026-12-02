@@ -16,12 +16,12 @@ import (
 	"github.com/joyboydata/kit/hxecho/rest"
 )
 
-// Backend is the agent server app behind the widget. The widget only
+// Agui is the agent server app behind the widget. The widget only
 // talks agui: SendInput enqueues a run, Transcript returns the entire
 // chat, Stream yields live events (snapshot first, then realtime). The
 // backend owns persistence, execution, and fan-out; the widget owns
 // HTTP, folding, and frames.
-type Backend interface {
+type Agui interface {
 	// SendInput enqueues one run for async execution. The backend owns
 	// the run lifecycle from here: opening the run, appending the
 	// user turn, executing, and closing terminal.
@@ -81,18 +81,18 @@ type Options struct {
 	RenderError    func(m Mount, err error, runID string) templ.Component
 }
 
-// Chat is one widget instance: one Backend, one Options.
+// Chat is one widget instance: one Agui, one Options.
 type Chat struct {
-	backend Backend
+	backend Agui
 	opts    Options
 }
 
 // New binds the backend. It panics on a nil backend: a widget without
 // an agent server app is a wiring bug, not a runtime one. An empty
 // Path defaults to "/chat/:thread".
-func New(backend Backend, opts Options) *Chat {
+func New(backend Agui, opts Options) *Chat {
 	if backend == nil {
-		panic("chatagent: New requires a non-nil Backend")
+		panic("chatagent: New requires a non-nil Agui")
 	}
 	if opts.Path == "" {
 		opts.Path = "/chat/:thread"

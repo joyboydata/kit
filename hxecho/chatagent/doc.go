@@ -4,19 +4,37 @@
 // mounting — composing rest internally while agui connects the agent
 // server app to the client.
 //
-// # Seam
+// # The Agui interface
 //
-// Backend is the agent server app behind the widget, and the only
-// thing the widget talks to — always in agui terms:
+// The widget talks to exactly one thing — an Agui, the agent server app
+// behind it, spoken entirely in agui protocol types. The widget owns
+// HTTP, folding, and frames; the Agui owns persistence, execution, and
+// fan-out:
 //
-//   - SendInput enqueues one run for async execution.
-//   - Transcript returns the thread's entire event log, oldest first.
-//   - Stream yields the log snapshot first, then realtime updates.
+//	type Agui interface {
+//		SendInput(ctx context.Context, in agui.RunInput) error
+//		Transcript(threadID string) []agui.Event
+//		Stream(ctx context.Context, threadID string) (<-chan agui.Event, error)
+//	}
 //
-// The backend owns persistence, execution, and fan-out; the widget
-// owns HTTP, folding, and frames: the composer POST forwards a run
-// input and returns Hold, the thread view folds the transcript, and a
-// stream bridge re-folds on every streamed event.
+// SendInput enqueues one run and must return quickly — the composer POST
+// forwards the run input and returns Hold immediately, and the stream
+// carries the outcome. Execution is async: the implementation opens the
+// run, appends the user turn, runs to a terminal event (RUN_FINISHED or
+// RUN_ERROR), and appends everything to the log. Every run ends terminal;
+// a run left open keeps the composer's lock (and its stream) forever.
+//
+// Transcript returns the thread's entire event log, oldest first. The
+// widget folds it for thread views, pre-JS-paint HTML, and replays —
+// never cached, re-read on every render — so the log is the single source
+// of truth for everything visible.
+//
+// Stream yields the log snapshot first, then realtime updates, closing at
+// the run terminal (or when ctx ends on disconnect). Snapshot-first is
+// load-bearing: a fresh connection converges without waiting for the next
+// event, and no event falls between subscribing and reading. The widget
+// re-folds on every streamed event; identical frames are deduped, so quiet
+// threads cost nothing.
 //
 // # Slots
 //
@@ -64,6 +82,13 @@
 //	},
 //
 // # Worked mount
+//
+// No Agui yet? NewDemoAgui simulates one (canned scripts, in-memory)
+// to click through the widget:
+//
+//	h := chatagent.New(chatagent.NewDemoAgui(), chatagent.Options{Path: "/chat/:thread"})
+//
+// With a real backend:
 //
 //	h := chatagent.New(backend, chatagent.Options{
 //		Path:   "/chat/:thread",
