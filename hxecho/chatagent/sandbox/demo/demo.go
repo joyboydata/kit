@@ -153,10 +153,7 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 
 	page := rest.Representation{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 		tid := c.Param("thread")
-		tags := []chatagent.Mount{{ThreadID: tid, Theme: "comic"}}
-		if c.QueryParam("two") != "" {
-			tags = append(tags, chatagent.Mount{ThreadID: tid, Prefix: tid + "-b", Theme: "comic"})
-		}
+		two := c.QueryParam("two") != ""
 		return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
 			if _, err := io.WriteString(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>chatagent demo</title>`); err != nil {
 				return err
@@ -171,8 +168,11 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 			if _, err := io.WriteString(w, `</head><body>`); err != nil {
 				return err
 			}
-			for _, m := range tags {
-				if err := h.Tag(m).Render(ctx, w); err != nil {
+			if err := h.Tag(tid, chatagent.WithTheme("comic")).Render(ctx, w); err != nil {
+				return err
+			}
+			if two {
+				if err := h.Tag(tid, chatagent.WithTheme("comic"), chatagent.WithPrefix(tid+"-b")).Render(ctx, w); err != nil {
 					return err
 				}
 			}

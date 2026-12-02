@@ -52,7 +52,7 @@ func ExampleNew() {
 func ExampleChat_Tag() {
 	h := chatagent.New(newStubStore(), runnerFunc(echoRunner), chatagent.Options{Path: "/chat/:thread"})
 	var b strings.Builder
-	if err := h.Tag(chatagent.Mount{ThreadID: "abc"}).Render(context.Background(), &b); err != nil {
+	if err := h.Tag("abc").Render(context.Background(), &b); err != nil {
 		panic(err)
 	}
 	fmt.Println(b.String()[:78])
@@ -73,7 +73,7 @@ func ExampleChat_Head() {
 
 func ExampleChat_StreamURL() {
 	h := chatagent.New(newStubStore(), runnerFunc(echoRunner), chatagent.Options{Path: "/chat/:thread"})
-	fmt.Println(h.StreamURL(chatagent.Mount{ThreadID: "abc"}))
+	fmt.Println(h.StreamURL("abc"))
 	// Output:
 	// abc/stream
 }

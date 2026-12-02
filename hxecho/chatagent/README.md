@@ -14,7 +14,7 @@ h := chatagent.New(store, runner, chatagent.Options{
 h.Register(e) // mounts widget resource + asset routes
 
 // <head>{ h.Head() }</head>  — asset includes, once per page
-// <body>{ h.Tag(chatagent.Mount{ThreadID: "abc"}) }</body>
+// <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>
 ```
 
 `Register` mounts the widget resource (thread view, messages mutation,

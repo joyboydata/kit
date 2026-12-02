@@ -96,7 +96,7 @@ h := chatagent.New(store, runner, chatagent.Options{
 h.Register(e)
 
 // <head>{ h.Head() }</head>
-// <body>{ h.Tag(chatagent.Mount{ThreadID: "abc"}) }</body>
+// <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>
 ```
 
 ## Quick start: sandbox

@@ -67,7 +67,7 @@
 //	h.Register(e) // same seam as every hxecho application
 //
 //	<head>{ h.Head() }</head>
-//	<body>{ h.Tag(chatagent.Mount{ThreadID: "abc"}) }</body>
+//	<body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>
 //
 // Register mounts the widget resource on a rest.App carrying
 // Options.Layout, and the asset resource (element.js, element.css) on a

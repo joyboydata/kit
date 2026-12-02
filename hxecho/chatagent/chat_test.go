@@ -284,7 +284,7 @@ func TestServeContract(t *testing.T) {
 	})
 
 	t.Run("tag URLs resolve on the resource", func(t *testing.T) {
-		tag := renderHTML(t, h.Tag(chatagent.Mount{ThreadID: "t1"}))
+		tag := renderHTML(t, h.Tag("t1"))
 		mustContain(t, tag, `<chat-thread thread="t1" prefix="t1"`)
 		mustContain(t, tag, `src="?view=thread" stream="t1/stream" post="t1/messages"`)
 		base, _ := url.Parse(srv.URL + "/chat/t1")
@@ -320,7 +320,7 @@ func TestServeContract(t *testing.T) {
 	})
 
 	t.Run("stream URL matches tag", func(t *testing.T) {
-		if got := h.StreamURL(chatagent.Mount{ThreadID: "t1"}); got != "t1/stream" {
+		if got := h.StreamURL("t1"); got != "t1/stream" {
 			t.Fatalf("StreamURL = %q", got)
 		}
 	})

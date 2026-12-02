@@ -12,17 +12,47 @@ import (
 	agui "github.com/joyboydata/kit/agui"
 )
 
-// Tag renders the mount: one <chat-thread> carrying the thread, prefix,
-// theme, and relative src/stream/post URLs, with the current thread
-// HTML as its light-DOM children for pre-JS paint. Render it on a page
-// served from Options.Path so the relative URLs resolve.
-func (c *Chat) Tag(m Mount) templ.Component {
-	if m.Prefix == "" {
-		m.Prefix = SanitizePrefix(m.ThreadID)
+// TagOption configures one Tag placement. The thread ID is the only
+// required argument; everything else is an option.
+type TagOption func(*tagConfig)
+
+type tagConfig struct {
+	prefix string
+	theme  string
+}
+
+// WithPrefix scopes the mount's region IDs. Needed only when two mounts
+// share one thread on a page. Defaults to the sanitized thread ID.
+func WithPrefix(prefix string) TagOption {
+	return func(c *tagConfig) { c.prefix = prefix }
+}
+
+// WithTheme sets the element's CSS hook. Defaults to Options.Theme;
+// empty means stock styling.
+func WithTheme(theme string) TagOption {
+	return func(c *tagConfig) { c.theme = theme }
+}
+
+func (c *Chat) tagMount(threadID string, opts []TagOption) Mount {
+	var cfg tagConfig
+	for _, o := range opts {
+		o(&cfg)
 	}
-	if m.Theme == "" {
-		m.Theme = c.opts.Theme
+	if cfg.prefix == "" {
+		cfg.prefix = SanitizePrefix(threadID)
 	}
+	if cfg.theme == "" {
+		cfg.theme = c.opts.Theme
+	}
+	return Mount{ThreadID: threadID, Prefix: cfg.prefix, Theme: cfg.theme}
+}
+
+// Tag renders one placement: a <chat-thread> carrying the thread,
+// prefix, theme, and relative src/stream/post URLs, with the current
+// thread HTML as its light-DOM children for pre-JS paint. Render it on
+// a page served from Options.Path so the relative URLs resolve.
+func (c *Chat) Tag(threadID string, opts ...TagOption) templ.Component {
+	m := c.tagMount(threadID, opts)
 	store := c.store
 	render := func(ctx context.Context, w io.Writer, m Mount, msgs []agui.Message) error {
 		return c.renderThread(m, msgs, false, RunState{Phase: PhaseIdle}, nil).Render(ctx, w)
@@ -71,8 +101,8 @@ func (c *Chat) Head() templ.Component {
 // StreamURL returns the stream URL relative to the page, matching the
 // stream attribute Tag renders. The element appends ?hxchatns= per
 // instance for frame isolation.
-func (c *Chat) StreamURL(m Mount) string {
-	return streamRef(m)
+func (c *Chat) StreamURL(threadID string, opts ...TagOption) string {
+	return streamRef(c.tagMount(threadID, opts))
 }
 
 // streamRef and postRef re-anchor the thread segment so the refs resolve
