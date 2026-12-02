@@ -1,0 +1,73 @@
+# chatagent
+
+Server-rendered `<chat-thread>` widget as one `hxecho` application —
+same `Register(e)` seam, no special mounting. It composes `rest`
+internally; `agui` connects the agent server app to the client.
+
+## Mount
+
+```go
+h := chatagent.New(store, runner, chatagent.Options{
+    Path:   "/chat/:thread",
+    Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
+})
+h.Register(e) // mounts widget resource + asset routes
+
+// <head>{ h.Head() }</head>  — asset includes, once per page
+// <body>{ h.Tag(chatagent.Mount{ThreadID: "abc"}) }</body>
+```
+
+`Register` mounts the widget resource (thread view, messages mutation,
+Replay stream) on a `rest.App` carrying `Options.Layout`, and the
+asset sibling (`element.js`, `element.css`) on a layout-less App
+beside it — assets serve bytes, and layouts wrap direct visits in
+HTML, which corrupts scripts. Prefer `Register`; use `Resource()`
+directly only when composing the widget into a larger `App` (one page
+route over the widget resource, as the sandbox demo does).
+
+## Seams
+
+| Seam | Who implements it | Contract |
+|---|---|---|
+| `Store` | the app | persists one `agui` event log per thread; `Append` wakes streams |
+| `Runner` | the app | executes one run through an `agui.Emitter`; ctx is detached from the POST |
+
+The widget owns everything between: the user-turn triad, run
+lifecycle (open synchronously so the stream sees the lock, execute
+async), forwarding runner events into the store, and folding stored
+events into region frames.
+
+## Slots
+
+Each region renders through a `Render*` slot defaulting to its
+`Default*View`. Unset means stock; set means decorate — call the
+Default inside yours and wrap it:
+
+```go
+RenderComposer: func(m chatagent.Mount, locked bool) templ.Component {
+    if !currentUser.HasAIAccess() {
+        return paywallNudge(m)
+    }
+    return chatagent.DefaultComposerView(m, locked)
+},
+```
+
+## Widget contract
+
+Attributes: `thread` (stable conversation), `prefix` (region scope,
+defaults to the sanitized thread ID), `theme` (CSS hook), `src`
+(`?view=thread`), `stream` (`{thread}/stream`), `post`
+(`{thread}/messages`). URLs are relative: render `Tag` on the page
+served from `Options.Path` so the thread segment re-anchors them.
+
+Regions `{prefix}-messages`, `-composer`, `-status`, `-error` are
+rewritten per instance to `{prefix}-{ns}-{region}` on connect, so two
+mounts on one page never swap each other; the element reports its own
+prefix back as `?prefix=`.
+
+Wire: HTML frames over SSE (Replay on connect, Tick debounce,
+identical-frame dedup, Terminal close after the run's terminal
+frame). The composer POST returns `Hold` with an empty body — the
+stream pushes truth. `element.css` exposes `--hxchat-*` vars plus a
+`data-theme="comic"` palette; override with vars or plain selectors
+(light DOM, no shadow boundary).
