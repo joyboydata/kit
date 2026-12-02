@@ -17,6 +17,13 @@ boots is always a `rest.App` — resources, mutations, and streams with
 HTMX policy — registered on the harness Echo instance; anything else
 rides along via `Mount.Extra`.
 
+The point is a **stateful** app under test control: the harness owns
+the app's state from the outside through the control plane — reseed
+the data (`PUT /_control/state`), script the fakes (`PUT/POST
+/_control/world`), read the state back (`GET /_control/state`) — so
+every test sets up its world, drives the real stack, and asserts on
+what changed, without touching internals.
+
 ## Quickstart: boot it, hit it
 
 The fastest way to feel it is the notes demo — a real `rest.App`
