@@ -7,7 +7,7 @@ internally; `agui` connects the agent server app to the client.
 ## Mount
 
 ```go
-h := chatagent.New(store, runner, chatagent.Options{
+h := chatagent.New(backend, chatagent.Options{
     Path:   "/chat/:thread",
     Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 })
@@ -25,17 +25,20 @@ HTML, which corrupts scripts. Prefer `Register`; use `Resource()`
 directly only when composing the widget into a larger `App` (one page
 route over the widget resource, as the sandbox demo does).
 
-## Seams
+## Seam
 
-| Seam | Who implements it | Contract |
-|---|---|---|
-| `Store` | the app | persists one `agui` event log per thread; `Append` wakes streams |
-| `Runner` | the app | executes one run through an `agui.Emitter`; ctx is detached from the POST |
+One backend, three agui-native calls:
 
-The widget owns everything between: the user-turn triad, run
-lifecycle (open synchronously so the stream sees the lock, execute
-async), forwarding runner events into the store, and folding stored
-events into region frames.
+| Call | Contract |
+|---|---|
+| `SendInput(ctx, in agui.RunInput)` | enqueue one run for async execution |
+| `Transcript(threadID)` | entire event log, oldest first |
+| `Stream(ctx, threadID)` | snapshot first, then realtime updates |
+
+The backend owns persistence, execution, and fan-out; the widget owns
+HTTP, folding, and frames. The composer POST forwards a run input and
+returns `Hold`; the thread view folds the transcript; a stream bridge
+re-folds on every streamed event.
 
 ## Slots
 

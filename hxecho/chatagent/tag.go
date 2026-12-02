@@ -53,12 +53,12 @@ func (c *Chat) tagMount(threadID string, opts []TagOption) Mount {
 // a page served from Options.Path so the relative URLs resolve.
 func (c *Chat) Tag(threadID string, opts ...TagOption) templ.Component {
 	m := c.tagMount(threadID, opts)
-	store := c.store
+	backend := c.backend
 	render := func(ctx context.Context, w io.Writer, m Mount, msgs []agui.Message) error {
 		return c.renderThread(m, msgs, false, RunState{Phase: PhaseIdle}, nil).Render(ctx, w)
 	}
 	return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
-		msgs := agui.Fold(store.List(m.ThreadID))
+		msgs := agui.Fold(backend.Transcript(m.ThreadID))
 		var b strings.Builder
 		b.WriteString(`<chat-thread thread="`)
 		b.WriteString(html.EscapeString(m.ThreadID))

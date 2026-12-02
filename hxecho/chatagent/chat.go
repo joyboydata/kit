@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -17,20 +16,23 @@ import (
 	"github.com/joyboydata/kit/hxecho/rest"
 )
 
-// Store is the persistence seam. Implementations keep one event log per
-// thread and signal every Subscribe channel on each Append, so streams
-// wake without polling. Append assigns ordering; List returns Seq order.
-type Store interface {
-	Append(threadID string, e agui.Event) (agui.Event, error)
-	List(threadID string) []agui.Event
-	Subscribe(threadID string) (<-chan struct{}, func())
-}
-
-// Runner is the execution seam. It streams one run through em and closes
-// it with FinishRun or FailRun; a returned error is backstopped into
-// FailRun so every run ends terminal. ctx is detached from the POST.
-type Runner interface {
-	Run(ctx context.Context, in agui.RunInput, em *agui.Emitter) error
+// Backend is the agent server app behind the widget. The widget only
+// talks agui: SendInput enqueues a run, Transcript returns the entire
+// chat, Stream yields live events (snapshot first, then realtime). The
+// backend owns persistence, execution, and fan-out; the widget owns
+// HTTP, folding, and frames.
+type Backend interface {
+	// SendInput enqueues one run for async execution. The backend owns
+	// the run lifecycle from here: opening the run, appending the
+	// user turn, executing, and closing terminal.
+	SendInput(ctx context.Context, in agui.RunInput) error
+	// Transcript returns the thread's entire event log, oldest first.
+	// The widget folds it for thread views and replays.
+	Transcript(threadID string) []agui.Event
+	// Stream yields the thread's events — the current log first, then
+	// realtime updates — until ctx ends or the backend closes the
+	// channel at the run terminal.
+	Stream(ctx context.Context, threadID string) (<-chan agui.Event, error)
 }
 
 // RunState is the folded lifecycle of a thread: the latest run is open
@@ -79,22 +81,18 @@ type Options struct {
 	RenderError    func(m Mount, err error, runID string) templ.Component
 }
 
-// Chat is one widget instance: one Store, one Runner, one Options.
+// Chat is one widget instance: one Backend, one Options.
 type Chat struct {
-	store  Store
-	runner Runner
-	opts   Options
+	backend Backend
+	opts    Options
 }
 
-// New binds the seams. It panics on a nil store or runner: a widget
-// without persistence or execution is a wiring bug, not a runtime one.
-// An empty Path defaults to "/chat/:thread".
-func New(store Store, runner Runner, opts Options) *Chat {
-	if store == nil {
-		panic("chatagent: New requires a non-nil Store")
-	}
-	if runner == nil {
-		panic("chatagent: New requires a non-nil Runner")
+// New binds the backend. It panics on a nil backend: a widget without
+// an agent server app is a wiring bug, not a runtime one. An empty
+// Path defaults to "/chat/:thread".
+func New(backend Backend, opts Options) *Chat {
+	if backend == nil {
+		panic("chatagent: New requires a non-nil Backend")
 	}
 	if opts.Path == "" {
 		opts.Path = "/chat/:thread"
@@ -114,7 +112,7 @@ func New(store Store, runner Runner, opts Options) *Chat {
 	if opts.RenderError == nil {
 		opts.RenderError = DefaultErrorView
 	}
-	return &Chat{store: store, runner: runner, opts: opts}
+	return &Chat{backend: backend, opts: opts}
 }
 
 // Register mounts the widget as one hxecho application: the widget
@@ -238,7 +236,7 @@ func newID(prefix string) string {
 func (c *Chat) serveThread(ctx *echo.Context) (templ.Component, error) {
 	threadID := c.threadID(ctx)
 	m := c.mountFor(ctx, threadID)
-	events := c.store.List(threadID)
+	events := c.backend.Transcript(threadID)
 	locked, st, rerr := foldRun(events)
 	return c.renderThread(m, agui.Fold(events), locked, st, rerr), nil
 }
@@ -253,95 +251,48 @@ func (c *Chat) serveMessages(ctx *echo.Context) (templ.Component, error) {
 		return nil, rest.E(400, "text is required")
 	}
 
-	runLog := agui.NewLog(threadID)
-	em := agui.NewEmitter(runLog)
-	msgID, runID := newID("m"), newID("r")
+	// The backend owns the run from here: opening, executing, closing
+	// terminal. The POST carries none of it — the stream pushes truth.
+	// ctx is detached: the run outlives the request.
 	in := agui.RunInput{
 		ThreadID:    threadID,
-		RunID:       runID,
+		RunID:       newID("r"),
 		ParentRunID: ctx.FormValue("parent_run"),
-		Message:     agui.Message{ID: msgID, Role: "user", Text: text},
+		Message:     agui.Message{ID: newID("m"), Role: "user", Text: text},
 	}
-	if err := em.StartRun(in); err != nil {
-		return nil, rest.E(500, "could not open run")
+	if err := c.backend.SendInput(context.WithoutCancel(ctx.Request().Context()), in); err != nil {
+		return nil, rest.E(500, "could not enqueue run")
 	}
-	if err := em.StartText(msgID, "user"); err != nil {
-		return nil, rest.E(500, "could not open run")
-	}
-	if err := em.WriteText(msgID, text); err != nil {
-		return nil, rest.E(500, "could not open run")
-	}
-	if err := em.EndText(msgID); err != nil {
-		return nil, rest.E(500, "could not open run")
-	}
-
-	// Drain synchronously: the run is open in the store before Hold
-	// returns, so a stream connecting on the response sees the lock.
-	sent := c.drain(threadID, runLog, 0)
-	go c.execute(context.WithoutCancel(ctx.Request().Context()), threadID, in, em, runLog, sent)
 	return rest.Hold(), nil
 }
 
-// execute runs the runner while forwarding its log into the store, then
-// drains. A returned error becomes FailRun when the runner left the run
-// open, so every run ends terminal and the stream closes.
-func (c *Chat) execute(ctx context.Context, threadID string, in agui.RunInput, em *agui.Emitter, runLog *agui.Log, sent int) {
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c.forward(threadID, runLog, done, sent)
-	}()
-	err := c.runner.Run(ctx, in, em)
-	if err != nil {
-		_ = em.FailRun(err.Error(), "E_RUNNER")
-	}
-	close(done)
-	wg.Wait()
-}
-
-// forward polls a live run log into the store until done closes, then
-// drains. Polling (not hooks): Emitter owns its appends, so the only
-// total observer is a diff over List. Store dedupes exact duplicates,
-// and Seq tracking keeps each event forwarded exactly once.
-// drain forwards every event the run log holds past sent, returning the
-// new offset. Store dedupes exact duplicates; offsets keep each event
-// forwarded exactly once per log.
-func (c *Chat) drain(threadID string, runLog *agui.Log, sent int) int {
-	evs := runLog.List()
-	if sent > len(evs) {
-		sent = len(evs)
-	}
-	for _, e := range evs[sent:] {
-		_, _ = c.store.Append(threadID, e)
-		sent++
-	}
-	return sent
-}
-
-func (c *Chat) forward(threadID string, runLog *agui.Log, done <-chan struct{}, sent int) {
-	flush := func() {
-		sent = c.drain(threadID, runLog, sent)
-	}
-	t := time.NewTicker(20 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-done:
-			flush()
-			return
-		case <-t.C:
-			flush()
-		}
-	}
-}
-
-// watch subscribes the stream to the thread. Store.Append signals on
-// every write (including forwarded runner events), so one subscription
-// wakes both user turns and streamed chunks.
+// watch bridges the backend event stream to rest's wakeup seam: every
+// streamed event wakes the stream, which re-folds the transcript.
+// Unsubscribing ends the bridge; the request context ends the stream.
 func (c *Chat) watch(ctx *echo.Context) (<-chan struct{}, func()) {
-	return c.store.Subscribe(c.threadID(ctx))
+	wake := make(chan struct{}, 1)
+	streamCtx, cancel := context.WithCancel(ctx.Request().Context())
+	go func() {
+		ch, err := c.backend.Stream(streamCtx, c.threadID(ctx))
+		if err != nil {
+			return
+		}
+		for {
+			select {
+			case <-streamCtx.Done():
+				return
+			case _, ok := <-ch:
+				if !ok {
+					return
+				}
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return wake, cancel
 }
 
 // resolve folds the thread into one frame per region. Frame names carry
@@ -351,7 +302,7 @@ func (c *Chat) resolve(ctx *echo.Context) []rest.Fired {
 	threadID := c.threadID(ctx)
 	m := c.mountFor(ctx, threadID)
 	ns := frameNS(m.Prefix, ctx.QueryParam("hxchatns"))
-	events := c.store.List(threadID)
+	events := c.backend.Transcript(threadID)
 	msgs := agui.Fold(events)
 	locked, st, rerr := foldRun(events)
 	var errComp templ.Component
@@ -375,7 +326,7 @@ func (c *Chat) resolve(ctx *echo.Context) []rest.Fired {
 // close with an unlocked composer as rest, with a locked one as a
 // drop to redial.
 func (c *Chat) terminal(ctx *echo.Context) (string, bool) {
-	events := c.store.List(c.threadID(ctx))
+	events := c.backend.Transcript(c.threadID(ctx))
 	if len(events) == 0 {
 		return "", false
 	}

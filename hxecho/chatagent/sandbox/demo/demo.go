@@ -145,11 +145,161 @@ func SeedFailed(s *MemStore, thread string) {
 	}
 }
 
+// Backend serves the widget trio over a MemStore: SendInput opens the
+// run and executes the script async, Transcript reads the log, Stream
+// replays the snapshot first and then live events, closing at the run
+// terminal.
+type Backend struct{ store *MemStore }
+
+// NewBackend wraps the demo store as a chatagent Backend.
+func NewBackend(store *MemStore) *Backend { return &Backend{store: store} }
+
+// SendInput opens the run, appends the user turn, and executes the
+// script async. The POST returns before the run finishes.
+func (b *Backend) SendInput(ctx context.Context, in agui.RunInput) error {
+	runLog := agui.NewLog(in.ThreadID)
+	em := agui.NewEmitter(runLog)
+	if err := em.StartRun(in); err != nil {
+		return err
+	}
+	if err := em.StartText(in.Message.ID, "user"); err != nil {
+		return err
+	}
+	if err := em.WriteText(in.Message.ID, in.Message.Text); err != nil {
+		return err
+	}
+	if err := em.EndText(in.Message.ID); err != nil {
+		return err
+	}
+	sent := b.drain(in.ThreadID, runLog, 0)
+	go b.execute(ctx, in, em, runLog, sent)
+	return nil
+}
+
+// Transcript returns the thread's entire log, oldest first.
+func (b *Backend) Transcript(threadID string) []agui.Event {
+	return b.store.List(threadID)
+}
+
+// Stream yields the snapshot first, then realtime updates, closing at
+// the run terminal. Snapshot and subscribe happen under one lock, so
+// no event falls between them.
+func (b *Backend) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
+	s := b.store
+	s.mu.Lock()
+	ch := make(chan struct{}, 8)
+	if s.subs[threadID] == nil {
+		s.subs[threadID] = map[chan struct{}]struct{}{}
+	}
+	s.subs[threadID][ch] = struct{}{}
+	snap := append([]agui.Event(nil), s.events[threadID]...)
+	s.mu.Unlock()
+
+	unsub := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.subs[threadID], ch)
+	}
+	out := make(chan agui.Event, len(snap)+16)
+	for _, e := range snap {
+		out <- e
+	}
+	if isTerminal(snap) {
+		close(out)
+		unsub()
+		return out, nil
+	}
+	go func() {
+		defer close(out)
+		defer unsub()
+		sent := len(snap)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ch:
+				s.mu.Lock()
+				evs := s.events[threadID]
+				var fresh []agui.Event
+				if sent < len(evs) {
+					fresh = append([]agui.Event(nil), evs[sent:]...)
+					sent = len(evs)
+				}
+				term := isTerminal(evs)
+				s.mu.Unlock()
+				for _, e := range fresh {
+					select {
+					case out <- e:
+					case <-ctx.Done():
+						return
+					}
+				}
+				if term {
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
+func isTerminal(evs []agui.Event) bool {
+	if len(evs) == 0 {
+		return false
+	}
+	last := evs[len(evs)-1].Type
+	return last == agui.EventRunFinished || last == agui.EventRunError
+}
+
+func (b *Backend) execute(ctx context.Context, in agui.RunInput, em *agui.Emitter, runLog *agui.Log, sent int) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		b.forward(in.ThreadID, runLog, done, sent)
+	}()
+	if err := (ScriptRunner{}).Run(ctx, in, em); err != nil {
+		_ = em.FailRun(err.Error(), "E_RUNNER")
+	}
+	close(done)
+	wg.Wait()
+}
+
+func (b *Backend) drain(threadID string, runLog *agui.Log, sent int) int {
+	evs := runLog.List()
+	if sent > len(evs) {
+		sent = len(evs)
+	}
+	for _, e := range evs[sent:] {
+		_, _ = b.store.Append(threadID, e)
+		sent++
+	}
+	return sent
+}
+
+func (b *Backend) forward(threadID string, runLog *agui.Log, done <-chan struct{}, sent int) {
+	flush := func() {
+		sent = b.drain(threadID, runLog, sent)
+	}
+	t := time.NewTicker(20 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			flush()
+			return
+		case <-t.C:
+			flush()
+		}
+	}
+}
+
 // Build returns the sandbox mount plus seeds. The page representation
 // rides the widget resource, so relative Tag URLs resolve; the asset
 // sibling mounts beside it with a nil layout.
 func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context) error) {
-	h := chatagent.New(store, ScriptRunner{}, chatagent.Options{Path: "/chat/:thread"})
+	h := chatagent.New(NewBackend(store), chatagent.Options{Path: "/chat/:thread"})
 
 	page := rest.Representation{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 		tid := c.Param("thread")

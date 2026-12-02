@@ -22,7 +22,7 @@ for _, a := range []hxecho.Application{dashboard, chat} {
 | Package | What it is |
 |---|---|
 | `rest` | Resource-centric handler abstraction: one URL, N `?view` representations, mutations (`SwapWith` / `RedirectTo` / `Hold`), and SSE streams with `Resolve` + debounce + terminal redirect. Layout, errors, and framing applied as framework policy; `Layout` takes the request so shells read per-request state. |
-| `chatagent` | Server-rendered `<chat-thread>` widget. `New(store, runner, opts)` → `Register(e)` (same seam) + `Tag`/`Head`. Composes `rest` internally; `agui` connects the agent server app to the client. |
+| `chatagent` | Server-rendered `<chat-thread>` widget. `New(backend, opts)` → `Register(e)` (same seam) + `Tag`/`Head`. Composes `rest` internally; `agui` connects the agent server app to the client. |
 
 Shared rules: sub-paths are always relative, unmatched paths stay
 app-owned (no framework catch-all), bytes skip layouts, and every app
@@ -31,7 +31,7 @@ dumps its route table for tests to audit.
 ## Mounting chatagent
 
 ```go
-h := chatagent.New(store, runner, chatagent.Options{
+h := chatagent.New(backend, chatagent.Options{
     Path:   "/chat/:thread",
     Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 })

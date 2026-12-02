@@ -20,7 +20,7 @@ go get github.com/joyboydata/kit/hxecho/rest
 |---|---|
 | `hxecho` | Collection of pluggable Echo applications sharing one seam (`Application`: `Register(e)`). |
 | `hxecho/rest` | Resource-oriented HTMX handler abstraction: one URL, N `?view` representations, mutations (`SwapWith` / `RedirectTo` / `Hold`), and SSE streams with `Resolve` + debounce + terminal redirect — layout, errors, and framing applied as framework policy. `Layout` takes the request, so shells read per-request state. Non-resource routes (marketing pages, logout) render through the `Render` escape hatch. |
-| `hxecho/chatagent` | Server-rendered `<chat-thread>` widget: `New(store, runner, opts)` → `Register(e)` (same seam as every `hxecho` app) + `Tag`/`Head`. Composes `rest` internally; `agui` connects the agent server app to the client. |
+| `hxecho/chatagent` | Server-rendered `<chat-thread>` widget: `New(backend, opts)` → `Register(e)` (same seam as every `hxecho` app) + `Tag`/`Head`. Composes `rest` internally; `agui` connects the agent server app to the client. |
 | `agui` | Frozen, stdlib-only chat protocol core: envelope, `Log`, `Emitter`, codec, `Fold`, plus the contract-only `Runtime`/`Thread` surface. |
 | `sandbox` | In-process harness that boots a real `rest.App` on one localhost port for E2E tests: throwaway `Dirs` per run, seed/scenario control plane, fake `External` services behind `/_control/world`, no-DNS cookie-jar client. |
 | `config` | Opinionated Viper loader: struct-tag defaults → `config.yaml` → `<PREFIX>_*` env → `validate` checks, plus XDG `ConfigSearchDirs` / `AddConfigPaths` helpers. |
@@ -89,7 +89,7 @@ Mount the chat widget as one `hxecho` application — same `Register(e)`
 seam, no special mounting:
 
 ```go
-h := chatagent.New(store, runner, chatagent.Options{
+h := chatagent.New(backend, chatagent.Options{
     Path:   "/chat/:thread",
     Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 })

@@ -4,14 +4,19 @@
 // mounting — composing rest internally while agui connects the agent
 // server app to the client.
 //
-// # Seams
+// # Seam
 //
-// Store persists one event log per thread and wakes streams; Runner
-// executes one run, emitting through the Emitter the Chat hands it.
-// The app implements both; the widget owns everything between: the
-// user-turn triad, run lifecycle (open synchronously, execute async),
-// the forward of runner events into the store, and the fold of stored
-// events into region frames.
+// Backend is the agent server app behind the widget, and the only
+// thing the widget talks to — always in agui terms:
+//
+//   - SendInput enqueues one run for async execution.
+//   - Transcript returns the thread's entire event log, oldest first.
+//   - Stream yields the log snapshot first, then realtime updates.
+//
+// The backend owns persistence, execution, and fan-out; the widget
+// owns HTTP, folding, and frames: the composer POST forwards a run
+// input and returns Hold, the thread view folds the transcript, and a
+// stream bridge re-folds on every streamed event.
 //
 // # Slots
 //
@@ -60,7 +65,7 @@
 //
 // # Worked mount
 //
-//	h := chatagent.New(store, runner, chatagent.Options{
+//	h := chatagent.New(backend, chatagent.Options{
 //		Path:   "/chat/:thread",
 //		Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 //	})
