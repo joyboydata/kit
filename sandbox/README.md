@@ -1,9 +1,18 @@
 # sandbox
 
-In-process harness that boots one app shape on one localhost port for
-end-to-end tests: throwaway `Dirs` per run, seed/scenario control
-plane, fake `External` services behind `/_control/world`, no-DNS
-cookie-jar client.
+Boots your real app, inside your test, on a throwaway port with
+throwaway data — so end-to-end tests exercise the actual server
+instead of mocks of it.
+
+One run: **boot** the app in-process on a random localhost port
+(no real database touched, no DNS needed) → **seed** a named starting
+state (`"published"`, `"empty"`), switchable mid-test over HTTP →
+**drive** it like a user (pages, forms, webhooks) plus scriptable fake
+services (billing, auth) for the outside world → **close** wipes
+everything; the next run starts clean.
+
+If `httptest` gives you one request against one handler, sandbox gives
+you the whole running server plus a fresh world per test.
 
 ## Mount
 
