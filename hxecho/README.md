@@ -4,7 +4,7 @@ A collection of pluggable Echo applications sharing one seam:
 
 ```go
 type Application interface {
-    Register(e *echo.Echo)
+    Register(e *echo.Echo) error
 }
 ```
 
@@ -19,31 +19,35 @@ for _, a := range []hxecho.Application{dashboard, chat} {
 }
 ```
 
+`Register` returns an error instead of registering anything when two
+routes claim the same method+path — on the Echo instance or twice in
+one App — because Echo would otherwise overwrite silently (last wins).
+
 ## Apps
 
 | Package | What it is |
 |---|---|
 | `rest` | Resource-centric handler abstraction: one URL, N `?view` representations, mutations (`SwapWith` / `RedirectTo` / `Hold`), and SSE streams with `Resolve` + debounce + terminal redirect. Layout, errors, and framing applied as framework policy; `Layout` takes the request so shells read per-request state. |
-| `chatagent` | Server-rendered `<chat-thread>` widget. `New(backend, opts)` → `Register(e)` (same seam) + `Tag`/`Head`. Composes `rest` internally; `agui` connects the agent server app to the client. |
+| `chatagent` | Server-rendered `<chat-thread>` widget speaking `agui`: `SendInput` / `Transcript` / `Stream`. Same `Register(e)` seam, `Tag`/`Head` for mounting, `NewDemoAgui` for click-through trials with no backend. Composes `rest` internally. |
 
-Shared rules: sub-paths are always relative, unmatched paths stay
-app-owned (no framework catch-all), bytes skip layouts, and every app
-dumps its route table for tests to audit.
+Each package README covers its own mounting, routes, and wire
+shapes — this file is only the map. Shared rules: sub-paths are
+always relative, unmatched paths stay app-owned (no framework
+catch-all), bytes skip layouts, `Register` refuses duplicate routes
+instead of shadowing them, and every app dumps its route table for
+tests to audit.
 
-## Mounting chatagent
+## Trying it
 
-```go
-h := chatagent.New(backend, chatagent.Options{
-    Path:   "/chat/:thread",
-    Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
-})
-if err := h.Register(e); err != nil {
-    log.Fatal(err)
-}
+Each app ships a runnable tour under its `example/` dir:
 
-// <head>{ h.Head() }</head>
-// <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>
+```bash
+go run ./hxecho/rest/example/serve -seed full
+go run ./hxecho/chatagent/example/serve
 ```
+
+Open the printed URL and click through. The wiring tests boot the
+same mounts, so demos and gates cannot drift apart.
 
 ## Developing
 
