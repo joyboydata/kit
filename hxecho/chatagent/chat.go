@@ -121,10 +121,13 @@ func New(backend Backend, opts Options) *Chat {
 // plus the asset sibling serving element.js and element.css on a
 // layout-less App (it serves bytes, and layouts wrap direct visits in
 // HTML). One call, same seam as every other hxecho application.
-func (c *Chat) Register(e *echo.Echo) {
+// A route clash in either App aborts the whole mount.
+func (c *Chat) Register(e *echo.Echo) error {
 	res := c.Resource()
-	rest.App{Layout: c.opts.Layout, Resources: []rest.Resource{res[0]}}.Register(e)
-	rest.App{Resources: []rest.Resource{res[1]}}.Register(e)
+	if err := (rest.App{Layout: c.opts.Layout, Resources: []rest.Resource{res[0]}}).Register(e); err != nil {
+		return err
+	}
+	return (rest.App{Resources: []rest.Resource{res[1]}}).Register(e)
 }
 
 // Resource returns the widget resource (thread fragment, messages

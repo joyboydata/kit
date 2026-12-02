@@ -309,7 +309,14 @@ func Start(cfg Config) (*Env, error) {
 	h.describeFn = built.Describe
 
 	e := echo.New()
-	h.mount.App.Register(e)
+	if err := h.mount.App.Register(e); err != nil {
+		if h.handle != nil {
+			_ = h.handle.Close()
+			h.handle = nil
+		}
+		_ = os.RemoveAll(root)
+		return nil, err
+	}
 	e.GET("/_control/state", h.serveGetState)
 	e.PUT("/_control/state", h.servePutState)
 	e.POST("/_control/seed", h.servePostSeed)

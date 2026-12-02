@@ -6,7 +6,9 @@
 //	e := echo.New()
 //	var apps []hxecho.Application = []hxecho.Application{dashboard, chat}
 //	for _, a := range apps {
-//		a.Register(e)
+//		if err := a.Register(e); err != nil {
+//			log.Fatal(err) // duplicate route: fix the declaration, not the router
+//		}
 //	}
 //
 // rest is the resource-centric handler abstraction: one URL, N
@@ -20,13 +22,17 @@
 // the two apps.
 //
 // Shared rules: sub-paths are always relative, unmatched paths stay
-// app-owned (no framework catch-all), bytes skip layouts, and every
-// app dumps its route table for tests to audit.
+// app-owned (no framework catch-all), bytes skip layouts, Register
+// refuses duplicate routes instead of shadowing them, and every app
+// dumps its route table for tests to audit.
 package hxecho
 
 import "github.com/labstack/echo/v5"
 
-// Application is the one seam every hxecho app implements.
+// Application is the one seam every hxecho app implements. Register
+// returns an error instead of registering anything when two routes
+// claim the same method+path, so a clash fails loudly instead of
+// silently shadowing a handler.
 type Application interface {
-	Register(e *echo.Echo)
+	Register(e *echo.Echo) error
 }

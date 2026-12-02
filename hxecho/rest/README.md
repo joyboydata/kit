@@ -24,7 +24,9 @@ var apps = rest.Resource{
 }
 
 app := rest.App{Layout: shell, Resources: []rest.Resource{apps}}
-app.Register(e) // *echo.Echo
+if err := app.Register(e); err != nil {
+    log.Fatal(err) // duplicate route: fix the declaration
+}
 ```
 
 ## Handlers
@@ -87,4 +89,5 @@ render errors skip the frame without killing the connection.
 - Bytes are not representations: serve them from a nil-`Layout` App
   or raw Echo, or the shell corrupts them.
 - Dump `App.Routes()` in tests and deploy checks to audit the final
-  method+path table.
+  method+path table. `Register` pre-flights it: a duplicate
+  method+path returns an error and registers nothing.

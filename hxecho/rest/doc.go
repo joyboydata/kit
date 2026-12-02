@@ -24,7 +24,10 @@ Sub-paths (Mutation.Path, Stream.Path) are always relative to the
 resource path: a leading "/" is stripped and "" means the resource
 path itself. There is no absolute override — a leading-/ typo once
 registered PATCH /:id at root and 404'd the real route with no signal.
-Off-prefix endpoints are declared as their own Resource. Dump
+Off-prefix endpoints are declared as their own Resource. Echo
+overwrites duplicate routes silently (last wins), so Register
+pre-flights: a duplicate method+path — on the Echo instance or twice
+in the App — returns an error and registers nothing. Dump
 App.Routes after Register in tests and deploy checks to audit the
 final method+path table.
 

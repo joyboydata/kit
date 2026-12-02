@@ -13,7 +13,9 @@ The host composes apps without knowing their internals:
 ```go
 e := echo.New()
 for _, a := range []hxecho.Application{dashboard, chat} {
-    a.Register(e)
+    if err := a.Register(e); err != nil {
+        log.Fatal(err) // duplicate route: fix the declaration
+    }
 }
 ```
 
@@ -35,7 +37,9 @@ h := chatagent.New(backend, chatagent.Options{
     Path:   "/chat/:thread",
     Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 })
-h.Register(e)
+if err := h.Register(e); err != nil {
+    log.Fatal(err)
+}
 
 // <head>{ h.Head() }</head>
 // <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>

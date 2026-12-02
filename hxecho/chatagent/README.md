@@ -11,7 +11,9 @@ h := chatagent.New(backend, chatagent.Options{
     Path:   "/chat/:thread",
     Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 })
-h.Register(e) // mounts widget resource + asset routes
+if err := h.Register(e); err != nil {
+    log.Fatal(err) // duplicate route: fix the declaration
+}
 
 // <head>{ h.Head() }</head>  — asset includes, once per page
 // <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>

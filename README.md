@@ -52,7 +52,9 @@ var apps = rest.Resource{
 }
 
 app := rest.App{Layout: shell, Resources: []rest.Resource{apps}}
-app.Register(e) // *echo.Echo; dump app.Routes() in tests to audit the table
+if err := app.Register(e); err != nil {
+    log.Fatal(err) // duplicate route: fix the declaration
+} // dump app.Routes() in tests to audit the table
 ```
 
 Handlers share one signature and return components or coded errors —
@@ -93,7 +95,9 @@ h := chatagent.New(backend, chatagent.Options{
     Path:   "/chat/:thread",
     Layout: shell, // func(c *echo.Context, body templ.Component) templ.Component
 })
-h.Register(e)
+if err := h.Register(e); err != nil {
+    log.Fatal(err) // duplicate route: fix the declaration
+}
 
 // <head>{ h.Head() }</head>
 // <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>

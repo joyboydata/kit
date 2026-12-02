@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path"
@@ -65,33 +66,67 @@ type Route struct {
 // and stream sub-paths already joined to their resource. It shares the
 // computation with Register so the audit can never drift from reality.
 func (a App) Routes() []Route {
-	var out []Route
+	owners := a.routeOwners()
+	out := make([]Route, 0, len(owners))
+	for _, o := range owners {
+		out = append(out, Route{Method: o.Method, Path: o.Path})
+	}
+	return out
+}
+
+// routeOwner names one method+path claim for clash reports.
+type routeOwner struct {
+	Method, Path, owner string
+}
+
+// routeOwners lists every method+path Register will add, with the
+// declaration that owns each one. Routes and the clash check both
+// derive from it, so audit, check, and registration share one
+// computation.
+func (a App) routeOwners() []routeOwner {
+	var out []routeOwner
 	for _, r := range a.Resources {
 		// A representation-less resource (a stream owner like the
 		// status endpoint) serves no GET of its own; registering one
 		// would only add a guaranteed-404 route — and collide with an
 		// empty-path stream joined to the same path.
 		if len(r.Representations) > 0 {
-			out = append(out, Route{Method: http.MethodGet, Path: r.Path})
+			out = append(out, routeOwner{Method: http.MethodGet, Path: r.Path, owner: fmt.Sprintf("resource %q", r.Path)})
 		}
 		for _, m := range r.Mutations {
 			method := m.Method
 			if method == "" {
 				method = http.MethodPost
 			}
-			out = append(out, Route{Method: method, Path: joinPaths(r.Path, m.Path)})
+			out = append(out, routeOwner{Method: method, Path: joinPaths(r.Path, m.Path), owner: fmt.Sprintf("mutation %q of resource %q", m.Path, r.Path)})
 		}
 		for _, s := range r.Streams {
-			out = append(out, Route{Method: http.MethodGet, Path: joinPaths(r.Path, s.Path)})
+			out = append(out, routeOwner{Method: http.MethodGet, Path: joinPaths(r.Path, s.Path), owner: fmt.Sprintf("stream %q of resource %q", s.Path, r.Path)})
 		}
 	}
 	return out
 }
 
-// Register adds every resource, mutation, and stream route to e.
-func (a App) Register(e *echo.Echo, opts ...Option) {
+// Register adds every resource, mutation, and stream route to e. Echo
+// overwrites duplicate routes silently (last wins), so Register
+// pre-flights instead: when two routes claim the same method+path —
+// on e already, or twice in this App — it returns an error and
+// registers nothing.
+func (a App) Register(e *echo.Echo, opts ...Option) error {
 	if e == nil {
-		return
+		return nil
+	}
+
+	seen := make(map[string]string, len(e.Router().Routes()))
+	for _, r := range e.Router().Routes() {
+		seen[r.Method+" "+r.Path] = "already registered on this Echo instance"
+	}
+	for _, r := range a.routeOwners() {
+		key := r.Method + " " + r.Path
+		if owner, dup := seen[key]; dup {
+			return fmt.Errorf("rest: duplicate route %s: %s clashes with %s", key, r.owner, owner)
+		}
+		seen[key] = r.owner
 	}
 
 	var cfg options
@@ -129,6 +164,7 @@ func (a App) Register(e *echo.Echo, opts ...Option) {
 			e.GET(joinPaths(r.Path, s.Path), sh)
 		}
 	}
+	return nil
 }
 
 // wrapHandler decorates a handler with structured request logging.

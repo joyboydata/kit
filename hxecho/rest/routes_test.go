@@ -5,6 +5,7 @@ package rest
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/a-h/templ"
@@ -84,5 +85,40 @@ func TestRoutesMirrorsRegister(t *testing.T) {
 		if !echoRoutes[k] {
 			t.Fatalf("echo missing route %q; echo has %v", k, e.Router().Routes())
 		}
+	}
+}
+
+func TestRegisterRefusesDuplicateRoutes(t *testing.T) {
+	mk := func(path string) App {
+		return App{Resources: []Resource{{
+			Path:            path,
+			Representations: []Representation{{Name: "", Handler: func(c *echo.Context) (templ.Component, error) { return text("x"), nil }}},
+		}}}
+	}
+
+	// Twice in one App.
+	e := echo.New()
+	if err := (App{Resources: append(mk("/a").Resources, mk("/a").Resources...)}).Register(e); err == nil {
+		t.Fatalf("Register with duplicate resource paths = nil error, want clash")
+	} else if !strings.Contains(err.Error(), "GET /a") {
+		t.Fatalf("clash error = %q, want it to name GET /a", err)
+	}
+	if len(e.Router().Routes()) != 0 {
+		t.Fatalf("failed Register left %d routes, want none (all or nothing)", len(e.Router().Routes()))
+	}
+
+	// Against a route already on the Echo instance.
+	e2 := echo.New()
+	if err := mk("/a").Register(e2); err != nil {
+		t.Fatal(err)
+	}
+	if err := mk("/a").Register(e2); err == nil {
+		t.Fatalf("second Register = nil error, want clash with the existing route")
+	}
+
+	// Distinct paths still compose.
+	e3 := echo.New()
+	if err := (App{Resources: append(mk("/a").Resources, mk("/b").Resources...)}).Register(e3); err != nil {
+		t.Fatalf("distinct paths Register = %v, want nil", err)
 	}
 }
