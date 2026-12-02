@@ -52,6 +52,40 @@ Sub-paths are always relative: a leading `/` is stripped, `""` means
 the resource path. No absolute override — off-prefix endpoints are
 their own `Resource`.
 
+## Fragment vs page
+
+One URL serves two shapes, and the framework picks by request kind:
+
+- **Page** — a complete HTML document (`<html>`, head, shell, body).
+  Served on direct visits: address-bar navigation, link clicks,
+  refresh. The `Layout` wraps the body.
+- **Fragment** — a bare HTML snippet: no `<html>`, no head, no shell.
+  Served on HTMX requests (anything carrying `HX-Request: true`).
+  htmx swaps it into the live DOM without reloading the page.
+
+```html
+<button hx-get="/apps?view=cards"
+        hx-target="#app-list"
+        hx-swap="innerHTML">
+  Cards
+</button>
+<div id="app-list"><!-- cards land here --></div>
+```
+
+- Paste `/apps?view=cards` into the address bar (or refresh it): the
+  browser sends a plain `GET`, so rest wraps the fragment in `Layout`
+  and returns a full page. Every state has a URL that renders whole —
+  bookmarks, refresh, and back button keep working.
+- Click the button: htmx sends the same `GET` with `HX-Request: true`
+  plus `HX-Target: app-list`, so rest returns the bare fragment and
+  htmx swaps it into `#app-list`. The rest of the page never moves:
+  no reload, no scroll reset, no client-side templating.
+
+That is the whole trick: authors write one representation, users get
+both navigations. Dialogs and drawers go one step further with
+`EmbedOnly` — fragment-only by declaration, direct visits 404 — so a
+URL that only makes sense inside a page can never render as one.
+
 ## The Handler contract
 
 One signature — `func(c *echo.Context) (templ.Component, error)` —
