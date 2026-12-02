@@ -12,7 +12,34 @@ services (billing, auth) for the outside world → **close** wipes
 everything; the next run starts clean.
 
 If `httptest` gives you one request against one handler, sandbox gives
-you the whole running server plus a fresh world per test.
+you the whole running server plus a fresh world per test. The app it
+boots is always a `rest.App` — resources, mutations, and streams with
+HTMX policy — registered on the harness Echo instance; anything else
+rides along via `Mount.Extra`.
+
+## Quickstart: boot it, hit it
+
+The fastest way to feel it is the notes demo — a real `rest.App`
+with views, mutations, and a stream, behind the harness:
+
+```bash
+go run ./hxecho/rest/example/serve -seed full
+# prints http://127.0.0.1:PORT
+```
+
+Hit it while it runs (replace PORT):
+
+```bash
+curl http://127.0.0.1:PORT/notes                     # full page, shell + list
+curl -H 'HX-Request: true' 'http://127.0.0.1:PORT/notes?view=cards'
+curl -X POST -d 'text=from curl' http://127.0.0.1:PORT/notes/add
+curl -N http://127.0.0.1:PORT/notes/events           # SSE: clock + count frames
+curl -X POST http://127.0.0.1:PORT/_control/state -d '{"scenario":"empty"}'  # wipe + reseed
+```
+
+`Ctrl-C` stops it and removes every trace (throwaway dirs, no residue).
+In tests the same shape is `sandbox.Start(...)` + `env.WebClient()` +
+`env.Seed(...)` + `env.Close()` — the `Mount` section below.
 
 ## Mount
 
