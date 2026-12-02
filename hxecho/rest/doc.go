@@ -11,7 +11,11 @@ A resource declares its representations, mutations, and streams in one
 place. Handlers share one signature and return a templ component (or an
 error carrying a status code); the framework decides full-page vs
 fragment rendering, redirect conventions, error wire shape, and SSE
-framing. The Watch seam keeps kit independent of any
+framing. Mutations return commands instead of rendering — SwapWith,
+RedirectTo, Hold — interpreted per client kind (RedirectTo is 303 for
+plain requests, HX-Redirect for HTMX); failures are E(code, msg) mapped
+onto the HTMX wire (login redirect, alert fragment, toast trigger).
+The Watch seam keeps kit independent of any
 datastore: the app adapts its stores to Watch at the call site,
 reading request state (such as the auth user) from *echo.Context.
 
@@ -37,7 +41,7 @@ another's wrong brand, and layout-less apps have no shell to wrap).
 The escape hatch is raw Echo, registered after rest:
 
 	e.RouteNotFound("/*", branded404) // app-owned 404 page, last so it shadows nothing
-	e.HTTPErrorHandler = htmxAwareHandler // optional: HTMX-aware fragment errors
+	e.HTTPErrorHandler = app.HandleError // App error policy for Echo-caught errors
 
 Framework 404s that do exist (unknown ?view, direct EmbedOnly visits)
 follow the App error policy like any handler error, so they need no

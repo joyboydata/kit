@@ -5,6 +5,20 @@ applied as framework code. Handlers return components or coded errors
 and never touch the response; the framework owns fragment-vs-page,
 redirect duality, error shapes, and SSE framing.
 
+## Mount
+
+```go
+app := rest.App{Layout: shell, Resources: []rest.Resource{apps}}
+if err := app.Register(e); err != nil {
+    log.Fatal(err) // duplicate route: fix the declaration
+}
+```
+
+`Register` is the same seam as every `hxecho` application. It
+pre-flights: Echo overwrites duplicate routes silently (last wins), so
+a duplicate method+path — on the Echo instance or twice in the App —
+returns an error and registers nothing.
+
 ## Shape
 
 One URL declares everything it serves:
@@ -20,32 +34,50 @@ var apps = rest.Resource{
     Mutations: []rest.Mutation{
         {Path: "publish", Handler: publishApp}, // POST /apps/publish
     },
-    Streams: []rest.Stream{appsEvents},
-}
-
-app := rest.App{Layout: shell, Resources: []rest.Resource{apps}}
-if err := app.Register(e); err != nil {
-    log.Fatal(err) // duplicate route: fix the declaration
+    Streams: []rest.Stream{appsEvents}, // GET /apps/events
 }
 ```
 
-## Handlers
+What each declaration registers:
+
+| Declaration | Route | Serves |
+|---|---|---|
+| `Representation{Name: ""}` | `GET {Path}` | default view (direct visit or `GET {Path}`) |
+| `Representation{Name: "cards"}` | `GET {Path}?view=cards` | named view; unknown `?view` 404s |
+| `Representation{EmbedOnly: true}` | same `GET` | fragment only; direct visits 404 |
+| `Mutation{Path: "publish"}` | `POST {Path}/publish` | write endpoint (method defaults to POST) |
+| `Stream{Path: "events"}` | `GET {Path}/events` | SSE live regions |
+
+Sub-paths are always relative: a leading `/` is stripped, `""` means
+the resource path. No absolute override — off-prefix endpoints are
+their own `Resource`.
+
+## The Handler contract
+
+One signature — `func(c *echo.Context) (templ.Component, error)` —
+for representations, mutations, and stream resolvers. Return a
+component to render, or a coded error (`rest.E(code, msg)`); a nil
+component with a nil error is a framework 500, because
+representations always owe the client a body.
+
+Mutations return commands instead of rendering, and the framework
+interprets them per client kind:
+
+| Return | Plain request | HTMX request |
+|---|---|---|
+| `rest.SwapWith(comp)` | renders fragment (layout-wrapped on direct) | renders fragment to swap in |
+| `rest.RedirectTo(url)` | `303` to `Location` | empty `200` with `HX-Redirect` (HTMX follows 3xx invisibly — the header navigates) |
+| `rest.Hold()` | `204` | empty `200` (the file-delete shape) |
+| plain component | renders (layout-wrapped on direct) | renders fragment |
 
 ```go
 func publishApp(c *echo.Context) (templ.Component, error) {
     if err := doPublish(c); err != nil {
         return nil, rest.E(http.StatusForbidden, "plan does not allow publishing")
     }
-    return rest.RedirectTo("/apps?view=cards"), nil // plain→303, HTMX→HX-Redirect
+    return rest.RedirectTo("/apps?view=cards"), nil
 }
 ```
-
-One signature — `func(c *echo.Context) (templ.Component, error)` —
-for representations, mutations, and stream resolvers. Return
-`rest.SwapWith(comp)`, `rest.RedirectTo(url)`, or `rest.Hold()` from a
-mutation to command the wire instead of rendering: `Hold` stays put
-(204 plain, empty 200 HTMX), `RedirectTo` navigates (`HX-Redirect`
-for HTMX, 303 otherwise).
 
 ## Layout and errors
 
@@ -54,10 +86,20 @@ templ.Component) templ.Component` — so shells read per-request state
 (the user, the active path). It runs for direct visits only; HTMX
 swaps receive the bare fragment. Nil means no shell.
 
-Handlers report failures as `rest.E(code, msg)` and the App maps
-them: 402 → login redirect (with `?next=`), 4xx → inline
-`role=alert` fragment, 5xx → empty body plus a toast trigger, details
-kept server-side.
+Failures are `rest.E(code, msg)`; the App maps them onto the wire:
+
+| Code | HTMX request | Plain request |
+|---|---|---|
+| `402` | `HX-Redirect` to login with `?next=` | `303` to login with `?next=` |
+| `4xx` | inline `role=alert` fragment | layout-wrapped alert page |
+| `5xx` | empty body + `HX-Trigger` toast (details stay server-side) | generic message (details stay server-side) |
+
+Router errors (unknown routes, bind failures) flow through the same
+policy via `App.HandleError`, so framework 404s need no catch-all to
+look right. Unmatched paths are otherwise left to Echo: branding is
+app-owned, and a framework page would be wrong-brand for at least one
+host. The escape hatch is raw Echo after `Register`, plus `Render`
+for non-resource routes (marketing pages, logout).
 
 ## Streams
 
@@ -73,19 +115,26 @@ var appsEvents = rest.Stream{
 }
 ```
 
-`Watch` adapts stores to subscriptions at the call site (rest never
-imports a datastore); `Resolve` computes frames on demand. Replay
-converges late joiners, Tick debounces bursts, identical frames dedup,
-render errors skip the frame without killing the connection.
+`Watch` adapts stores to subscriptions at the call site — it receives
+the request so apps build per-user subscriptions, and rest never
+imports a datastore. `Resolve` computes current frames on demand. The
+event `Name` binds the pushed frame to the element that swaps it (the
+`htmx-ext-sse` `sse-swap` contract); one subscription can update
+several layout slots at once.
+
+`Replay` converges late joiners, `Tick` debounces bursts (80ms
+default), identical frames dedup, render errors skip the frame without
+killing the connection, and `Terminal` emits a `redirect` frame then
+closes. A stream with no events 404s; a missing flusher 500s.
 
 ## Rules
 
-- Sub-paths are always relative: a leading `/` is stripped, `""`
-  means the resource path. No absolute override — off-prefix
-  endpoints are their own `Resource`.
-- No catch-all: unmatched paths stay app-owned (branding differs per
-  host). The escape hatch is raw Echo after `Register`, plus
-  `Render` for non-resource routes (marketing pages, logout).
+- Sub-paths are always relative — a leading `/` is stripped, `""`
+  means the resource path. A leading-/ typo once registered `PATCH
+  /:id` at root, so the override class was removed instead of warned
+  about.
+- No catch-all: unmatched paths stay app-owned. `Render` is the
+  escape hatch for routes that are not resources.
 - Bytes are not representations: serve them from a nil-`Layout` App
   or raw Echo, or the shell corrupts them.
 - Dump `App.Routes()` in tests and deploy checks to audit the final
