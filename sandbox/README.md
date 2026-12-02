@@ -26,7 +26,10 @@ the app's state from the outside through the control plane — reseed
 the data (`PUT /_control/state`), script the fakes (`PUT/POST
 /_control/world`), read the state back (`GET /_control/state`) — so
 every test sets up its world, drives the real stack, and asserts on
-what changed, without touching internals.
+what changed, without touching internals. This matters doubly for
+HTMX apps: fragment-vs-page, swaps, redirects, and streams all hinge
+on request kind and headers, which no unit test can exercise — the
+only way to ensure the behavior is to actually run it.
 
 ## Quickstart: boot it, hit it
 
