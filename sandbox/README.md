@@ -55,7 +55,11 @@ curl -X POST http://127.0.0.1:PORT/_control/state -d '{"scenario":"empty"}'  # w
 In tests the same shape is `sandbox.Start(...)` + `env.WebClient()` +
 `env.Seed(...)` + `env.Close()` — the `Mount` section below.
 
-## Mount
+## Starting a run: your App, served
+
+The common case: your `rest.App` value already exists — built inline
+in the test or by a helper — and you want it served with a starting
+state:
 
 ```go
 env, err := sandbox.Start(sandbox.Static{
@@ -74,28 +78,38 @@ client := env.WebClient() // cookie jar, no DNS needed
 _ = env.Seed("published") // wipe + reseed over HTTP
 ```
 
-`Start` makes throwaway `Dirs`, opens the `Source`, resolves the
-`Built` mount, registers it on one Echo instance, applies the default
-seed, and serves on an ephemeral port. `Close` shuts everything down
-and removes the root.
+What each piece is, and whether you need it:
 
-Two sources cover two flows:
+- **`Static`** — the Source for "here it is, serve it." Use it when
+  the mount is fully known up front: no shared stores to create, no
+  wiring to derive. (The alternative is `Dynamic`, below.)
+- **`Mount.App`** — your `rest.App`. Always required: this is the
+  thing being tested.
+- **`Mount.Host`** — only if your app dispatches on `Host`
+  (subdomain routing) or you fire webhooks at it. It names the host
+  the app would see in production; skip it otherwise.
+- **`Mount.Extra`** — raw Echo routes beside the resources (extra
+  methods, file serving). Skip it unless a URL can't be a resource.
+- **`Seeds`** — named starting states, one func per scenario
+  (`"published"`, `"empty"`). Write them as plain setup code;
+  switch anytime with `env.Seed(name)` or `PUT /_control/state`.
+- **`Describe`** — what `GET /_control/state` returns so tests can
+  assert on the world. Nil renders null; skip it if seeds are
+  self-evident.
+- **`WithDefault`** — which seed boots the run. Omit it for a
+  wipe-only empty start, then `Seed` explicitly per test.
 
-| Source | Flow |
-|---|---|
-| `Static` | pure flow: mount, seeds, and describe are fixed values |
-| `Dynamic` | build flow: `Open` creates shared state (stores), `Build` derives the mount and seeds closing over it |
+`Close` shuts everything down and removes the throwaway dirs — no
+residue between runs.
 
-Open owns the handle lifetime: it opens once and closes once on
-`Close` — never across reseed — so runner subscriptions and handler
-captures stay stable. Reseed hermeticity comes from wiping the buckets
-plus `External.Reset`, not from reopening.
+## Dynamic: built from shared state
 
-## Dynamic construction
-
-When handlers and seeds must share store instances that live in the
-throwaway dirs, the mount can't be a fixed value — it has to be
-derived from opened state:
+Reach for this when handlers **and** seeds must close over the same
+store instances, and those stores must live in the throwaway dirs. If
+you build the stores yourself outside `Start`, they'd live on your
+disk, not the harness's — reseeds couldn't wipe them and parallel
+runs would collide. `Dynamic` inverts it: you open the state inside
+the harness dirs, then build the mount from it:
 
 ```go
 env, err := sandbox.Start(sandbox.Dynamic{
@@ -122,8 +136,17 @@ env, err := sandbox.Start(sandbox.Dynamic{
 }, sandbox.WithDefault("full"))
 ```
 
+Lifetime rules that make it hermetic:
+
+- `Open` runs once. The handle stays stable across every reseed, so
+  runner subscriptions and handler captures never get swapped out
+  from under the running mount.
+- Reseed never reopens: it wipes the buckets (plus `External.Reset`)
+  and reruns the seed func on the same stores.
+- `Close` closes the handle once and removes the root.
+
 Rule of thumb: mount fully known up front → `Static`; handlers and
-seeds must close over the same live stores → `Dynamic`.
+seeds must share live stores in harness dirs → `Dynamic`.
 
 ## One port, one shape
 
