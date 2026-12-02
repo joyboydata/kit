@@ -107,35 +107,37 @@ func (s *stubExternal) fired() string {
 	return s.firedHost
 }
 
-func testSource(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.Source {
-	return sandbox.Static{
-		Mount: sandbox.Mount{
-			App: stubApp(),
-			Extra: func(e *echo.Echo) {
-				e.POST("/hook", func(c *echo.Context) error {
-					hookMu.Lock()
-					*hookSeen = c.Request().Host
-					hookMu.Unlock()
-					return c.NoContent(http.StatusOK)
-				})
-			},
-		},
-		Seeds: map[string]func(ctx context.Context) error{
-			"alpha": func(_ context.Context) error {
-				return ext.Set(map[string]any{"email": "alpha@example.com"})
-			},
-			"beta": func(_ context.Context) error {
-				return ext.Set(map[string]any{"email": "beta@example.com"})
-			},
-		},
-		Describe: func() any {
-			return ext.State()
+func testMount(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.Mount {
+	return sandbox.Mount{
+		App: stubApp(),
+		Extra: func(e *echo.Echo) {
+			e.POST("/hook", func(c *echo.Context) error {
+				hookMu.Lock()
+				*hookSeen = c.Request().Host
+				hookMu.Unlock()
+				return c.NoContent(http.StatusOK)
+			})
 		},
 	}
 }
 
+func testSeeds(ext *stubExternal) map[string]func(ctx context.Context) error {
+	return map[string]func(ctx context.Context) error{
+		"alpha": func(_ context.Context) error {
+			return ext.Set(map[string]any{"email": "alpha@example.com"})
+		},
+		"beta": func(_ context.Context) error {
+			return ext.Set(map[string]any{"email": "beta@example.com"})
+		},
+	}
+}
+
+func testDescribe(ext *stubExternal) func() any {
+	return func() any { return ext.State() }
+}
+
 func testOpts(ext *stubExternal) []sandbox.Option {
-	return []sandbox.Option{sandbox.WithExternals(ext), sandbox.WithDefault("alpha")}
+	return []sandbox.Option{sandbox.WithSeeds(testSeeds(ext), "alpha"), sandbox.WithExternals(ext), sandbox.WithDumpStateFn(testDescribe(ext))}
 }
 
 func get(t *testing.T, client *http.Client, url string) (int, string) {
@@ -153,7 +155,7 @@ func TestStateRoutes(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	env, err := sandbox.Start(testSource(ext, &hookSeen, &hookMu), testOpts(ext)...)
+	env, err := sandbox.Start(testMount(ext, &hookSeen, &hookMu), testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +211,7 @@ func TestWorldFireBackground(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	src := testSource(ext, &hookSeen, &hookMu)
+	mount := testMount(ext, &hookSeen, &hookMu)
 	started := make(chan struct{})
 	stopped := make(chan struct{})
 	bg := func(ctx context.Context) error {
@@ -218,7 +220,7 @@ func TestWorldFireBackground(t *testing.T) {
 		close(stopped)
 		return ctx.Err()
 	}
-	env, err := sandbox.Start(src, append(testOpts(ext), sandbox.WithBackground(bg))...)
+	env, err := sandbox.Start(mount, append(testOpts(ext), sandbox.WithBackground(bg))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,104 +317,87 @@ func (s *captureStore) set(msg string) {
 	s.msg = msg
 }
 
-// TestOpenFirstCapture proves the Open-first order: Open builds state
-// from kit Dirs, Build threads it into the Mount and seeds, and reseed
-// keeps the same handle instead of reopening.
-func TestOpenFirstCapture(t *testing.T) {
-	openCalls := 0
-	var opened *captureStore
-	var buildDirs sandbox.Dirs
-
-	src := sandbox.Dynamic{
-		Open: func(d sandbox.Dirs) (io.Closer, error) {
-			openCalls++
-			// kit Dirs already exist; capture-style apps use them directly.
-			for _, dir := range []string{d.Data, d.Apps, d.Forks} {
-				if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-					return nil, fmt.Errorf("sandbox: missing dir %s", dir)
-				}
-			}
-			if err := os.WriteFile(filepath.Join(d.Data, "marker.txt"), []byte("kit-dirs"), 0o644); err != nil {
-				return nil, err
-			}
-			opened = &captureStore{msg: "open-created", dirs: d}
-			return opened, nil
-		},
-		Build: func(d sandbox.Dirs, handle io.Closer) (sandbox.Built, error) {
-			st, ok := handle.(*captureStore)
-			if !ok {
-				return sandbox.Built{}, fmt.Errorf("sandbox: handle is %T, want *captureStore", handle)
-			}
-			buildDirs = d
-			app := rest.App{
-				Resources: []rest.Resource{
-					{
-						Path: "/",
-						Representations: []rest.Representation{
-							{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
-								raw, err := os.ReadFile(filepath.Join(st.dirs.Data, "marker.txt"))
-								marker := "missing"
-								if err == nil {
-									marker = string(raw)
-								}
-								return text(st.get() + "|" + marker), nil
-							}},
-						},
-					},
+// TestAdjacentState proves the adjacent pattern: the caller opens state
+// once from MkDirs buckets and builds the mount closing over it.
+// Reseed reruns seeds on the same store — never reopening, never
+// closing it — and the harness-owned marker file survives because the
+// harness wipes nothing.
+func TestAdjacentState(t *testing.T) {
+	dirs, cleanup, err := sandbox.MkDirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	for _, dir := range []string{dirs.Data, dirs.Apps, dirs.Forks} {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			t.Fatalf("MkDirs missing dir %s", dir)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dirs.Data, "marker.txt"), []byte("kit-dirs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opened := &captureStore{msg: "open-created", dirs: dirs}
+	app := rest.App{
+		Resources: []rest.Resource{
+			{
+				Path: "/",
+				Representations: []rest.Representation{
+					{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
+						raw, err := os.ReadFile(filepath.Join(opened.dirs.Data, "marker.txt"))
+						marker := "missing"
+						if err == nil {
+							marker = string(raw)
+						}
+						return text(opened.get() + "|" + marker), nil
+					}},
 				},
-			}
-			return sandbox.Built{
-				Mount: sandbox.Mount{App: app},
-				Seeds: map[string]func(ctx context.Context) error{
-					"greet": func(_ context.Context) error {
-						st.set("seeded-hi")
-						return nil
-					},
-				},
-				Describe: func() any { return st.get() },
-			}, nil
+			},
 		},
 	}
-	env, err := sandbox.Start(src)
+	mount := sandbox.Mount{App: app}
+	seeds := map[string]func(ctx context.Context) error{
+		"greet": func(_ context.Context) error {
+			opened.set("seeded-hi")
+			return nil
+		},
+	}
+	env, err := sandbox.Start(mount,
+		sandbox.WithSeeds(seeds, ""),
+		sandbox.WithDumpStateFn(func() any { return opened.get() }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer env.Close()
-	if openCalls != 1 {
-		t.Fatalf("openCalls = %d, want 1 before reseed", openCalls)
-	}
-	if buildDirs.Data != opened.dirs.Data {
-		t.Fatalf("Build dirs = %q, want Open dirs %q", buildDirs.Data, opened.dirs.Data)
-	}
-	first := opened
 	client := env.WebClient()
 
-	// Handler sees Open-created state plus the kit-Dirs marker file.
+	// Handler sees caller-opened state plus the MkDirs marker file.
 	if code, body := get(t, client, env.BaseURL+"/"); code != http.StatusOK || body != "open-created|kit-dirs" {
-		t.Fatalf("GET / = %d %q, want Open-created state", code, body)
+		t.Fatalf("GET / = %d %q, want caller-opened state", code, body)
 	}
 
-	// Reseed runs the seed on the same store; the handle is stable.
+	// Reseed runs the seed on the same store; nothing is reopened.
 	if err := env.Seed("greet"); err != nil {
 		t.Fatal(err)
-	}
-	if openCalls != 1 {
-		t.Fatalf("openCalls = %d after reseed, want stable handle (1)", openCalls)
-	}
-	if opened != first {
-		t.Fatal("handle replaced across reseed, want stable identity")
 	}
 	opened.mu.Lock()
 	closed := opened.closed
 	opened.mu.Unlock()
 	if closed {
-		t.Fatal("handle closed across reseed, want close-once on Close")
+		t.Fatal("store closed across reseed, want caller-owned close")
 	}
 	if code, body := get(t, client, env.BaseURL+"/"); code != http.StatusOK || !strings.HasPrefix(body, "seeded-hi|") {
-		t.Fatalf("GET / after reseed = %d %q, want seeded state on same handle", code, body)
+		t.Fatalf("GET / after reseed = %d %q, want seeded state on same store", code, body)
 	}
 	if code, body := get(t, client, env.BaseURL+"/_control/state"); code != http.StatusOK || !strings.Contains(body, "seeded-hi") {
 		t.Fatalf("GET /_control/state = %d %q, want seeded Describe", code, body)
+	}
+	// The marker file survives reseed: the harness wipes nothing.
+	if raw, err := os.ReadFile(filepath.Join(dirs.Data, "marker.txt")); err != nil || string(raw) != "kit-dirs" {
+		t.Fatalf("marker = %q, %v, want harness to leave caller dirs alone", raw, err)
+	}
+	env.Close()
+	if err := opened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -439,9 +424,9 @@ func TestExtraRawHatch(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	st := testSource(ext, &hookSeen, &hookMu).(sandbox.Static)
-	keep := st.Mount.Extra
-	st.Mount.Extra = func(e *echo.Echo) {
+	st := testMount(ext, &hookSeen, &hookMu)
+	keep := st.Extra
+	st.Extra = func(e *echo.Echo) {
 		keep(e)
 		e.Any("/files/*", func(c *echo.Context) error {
 			return c.String(http.StatusOK, "file:"+c.Param("*"))
@@ -483,9 +468,8 @@ func TestExtraRawHatch(t *testing.T) {
 	}
 }
 
-func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) (sandbox.Source, []sandbox.Option) {
-	st := testSource(ext, hookSeen, hookMu).(sandbox.Static)
-	mount := st.Mount
+func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) (sandbox.Mount, []sandbox.Option) {
+	mount := testMount(ext, hookSeen, hookMu)
 	mount.Host = "billing.app.example"
 	keep := mount.Extra
 	mount.Extra = func(e *echo.Echo) {
@@ -517,8 +501,7 @@ func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) (sandbox
 			return c.JSON(http.StatusOK, map[string]string{"activated": req.Email, "host": host})
 		})
 	}
-	st.Mount = mount
-	return st, testOpts(ext)
+	return mount, testOpts(ext)
 }
 
 // TestBehavioralPayFlow reconciles the Fakes-mux ask against the FINAL
@@ -587,8 +570,8 @@ func TestMountHostDefault(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	st := testSource(ext, &hookSeen, &hookMu).(sandbox.Static)
-	st.Mount.Host = "billing.app.example"
+	st := testMount(ext, &hookSeen, &hookMu)
+	st.Host = "billing.app.example"
 	env, err := sandbox.Start(st, testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
@@ -635,7 +618,7 @@ func TestSingleIdentityScope(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	env, err := sandbox.Start(testSource(ext, &hookSeen, &hookMu), testOpts(ext)...)
+	env, err := sandbox.Start(testMount(ext, &hookSeen, &hookMu), testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,38 +649,29 @@ func TestDynamicControlParity(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	openCalls := 0
-	src := sandbox.Dynamic{
-		Open: func(_ sandbox.Dirs) (io.Closer, error) {
-			openCalls++
-			return io.NopCloser(nil), nil
-		},
-		Build: func(_ sandbox.Dirs, _ io.Closer) (sandbox.Built, error) {
-			return sandbox.Built{
-				Mount: sandbox.Mount{
-					App: stubApp(),
-					Extra: func(e *echo.Echo) {
-						e.POST("/hook", func(c *echo.Context) error {
-							hookMu.Lock()
-							hookSeen = c.Request().Host
-							hookMu.Unlock()
-							return c.NoContent(http.StatusOK)
-						})
-					},
-				},
-				Seeds: map[string]func(ctx context.Context) error{
-					"alpha": func(_ context.Context) error {
-						return ext.Set(map[string]any{"email": "alpha@example.com"})
-					},
-					"beta": func(_ context.Context) error {
-						return ext.Set(map[string]any{"email": "beta@example.com"})
-					},
-				},
-				Describe: func() any { return ext.State() },
-			}, nil
+	mount := sandbox.Mount{
+		App: stubApp(),
+		Extra: func(e *echo.Echo) {
+			e.POST("/hook", func(c *echo.Context) error {
+				hookMu.Lock()
+				hookSeen = c.Request().Host
+				hookMu.Unlock()
+				return c.NoContent(http.StatusOK)
+			})
 		},
 	}
-	env, err := sandbox.Start(src, sandbox.WithExternals(ext), sandbox.WithDefault("alpha"))
+	seeds := map[string]func(ctx context.Context) error{
+		"alpha": func(_ context.Context) error {
+			return ext.Set(map[string]any{"email": "alpha@example.com"})
+		},
+		"beta": func(_ context.Context) error {
+			return ext.Set(map[string]any{"email": "beta@example.com"})
+		},
+	}
+	env, err := sandbox.Start(mount,
+		sandbox.WithSeeds(seeds, "alpha"),
+		sandbox.WithExternals(ext),
+		sandbox.WithDumpStateFn(func() any { return ext.State() }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,8 +738,5 @@ func TestDynamicControlParity(t *testing.T) {
 	}
 	if got := ext.fired(); got != "dyn.example" {
 		t.Fatalf("fired host = %q, want dyn.example", got)
-	}
-	if openCalls != 1 {
-		t.Fatalf("openCalls = %d, want stable handle (1)", openCalls)
 	}
 }

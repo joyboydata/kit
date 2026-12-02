@@ -8,12 +8,12 @@ seeds set it up, the control plane switches it mid-run — letting each
 test put the app in the exact state it needs, drive the real stack,
 and assert on what changed.
 
-One run: **boot** the app in-process on a random localhost port
-(no real database touched, no DNS needed) → **seed** a named starting
+One run: **boot** the mount (`Start`) → **seed** a named starting
 state (`"published"`, `"empty"`), switchable mid-test over HTTP →
 **drive** it like a user (pages, forms, webhooks) plus scriptable fake
-services (billing, auth) for the outside world → **close** wipes
-everything; the next run starts clean.
+services (billing, auth) for the outside world → **close** stops the
+server. State itself lives outside: the caller creates it, seeds reset
+it, the caller closes it.
 
 If `httptest` gives you one request against one handler, sandbox gives
 you the whole running server plus a fresh world per test. The app it
@@ -21,9 +21,9 @@ boots is always a `rest.App` — resources, mutations, and streams with
 HTMX policy — registered on the harness Echo instance; anything else
 rides along via `Mount.Extra`.
 
-The point is a **stateful** app under test control: the harness owns
-the app's state from the outside through the control plane — reseed
-the data (`PUT /_control/state`), script the fakes (`PUT/POST
+The point is a **stateful** app under test control: seeds reset and
+populate through the control plane — reseed the data
+(`PUT /_control/state`), script the fakes (`PUT/POST
 /_control/world`), read the state back (`GET /_control/state`) — so
 every test sets up its world, drives the real stack, and asserts on
 what changed, without touching internals. This matters doubly for
@@ -48,41 +48,37 @@ curl http://127.0.0.1:PORT/notes                     # full page, shell + list
 curl -H 'HX-Request: true' 'http://127.0.0.1:PORT/notes?view=cards'
 curl -X POST -d 'text=from curl' http://127.0.0.1:PORT/notes/add
 curl -N http://127.0.0.1:PORT/notes/events           # SSE: clock + count frames
-curl -X POST http://127.0.0.1:PORT/_control/state -d '{"scenario":"empty"}'  # wipe + reseed
+curl -X POST http://127.0.0.1:PORT/_control/state -d '{"scenario":"empty"}'  # rerun seed
 ```
 
-`Ctrl-C` stops it and removes every trace (throwaway dirs, no residue).
-In tests the same shape is `sandbox.Start(...)` + `env.WebClient()` +
-`env.Seed(...)` + `env.Close()` — the `Mount` section below.
+`Ctrl-C` stops it. In tests the same shape is `sandbox.Start(...)` +
+`env.WebClient()` + `env.Seed(...)` + `env.Close()` — the Mount
+section below.
 
-## Starting a run: your App, served
+## Starting a run: your mount, served
 
 The common case: your `rest.App` value already exists — built inline
-in the test or by a helper — and you want it served with a starting
+in the test or by a helper — and you want it served with starting
 state:
 
 ```go
-env, err := sandbox.Start(sandbox.Static{
-    Mount: sandbox.Mount{App: app},
-    Seeds: map[string]func(ctx context.Context) error{
+env, err := sandbox.Start(sandbox.Mount{App: app},
+    sandbox.WithSeeds(map[string]func(ctx context.Context) error{
         "published": seedPublished,
-    },
-    Describe: currentState,
-}, sandbox.WithDefault("published"))
+    }, "published"),
+    sandbox.WithDumpStateFn(currentState),
+)
 if err != nil {
     t.Fatal(err)
 }
 defer env.Close()
 
 client := env.WebClient() // cookie jar, no DNS needed
-_ = env.Seed("published") // wipe + reseed over HTTP
+_ = env.Seed("published") // rerun seed over HTTP
 ```
 
 What each piece is, and whether you need it:
 
-- **`Static`** — the Source for "here it is, serve it." Use it when
-  the mount is fully known up front: no shared stores to create, no
-  wiring to derive. (The alternative is `Dynamic`, below.)
 - **`Mount.App`** — your `rest.App`. Always required: this is the
   thing being tested.
 - **`Mount.Host`** — only if your app dispatches on `Host`
@@ -90,63 +86,51 @@ What each piece is, and whether you need it:
   the app would see in production; skip it otherwise.
 - **`Mount.Extra`** — raw Echo routes beside the resources (extra
   methods, file serving). Skip it unless a URL can't be a resource.
-- **`Seeds`** — named starting states, one func per scenario
-  (`"published"`, `"empty"`). Write them as plain setup code;
-  switch anytime with `env.Seed(name)` or `PUT /_control/state`.
-- **`Describe`** — what `GET /_control/state` returns so tests can
-  assert on the world. Nil renders null; skip it if seeds are
-  self-evident.
-- **`WithDefault`** — which seed boots the run. Omit it for a
-  wipe-only empty start, then `Seed` explicitly per test.
+- **`WithSeeds(seeds, default)`** — named starting states plus the
+  default applied at boot, in one call so the default can never name
+  a missing seed. Each seed starts by resetting its stores, then
+  populates; reseed reruns the func, nothing is wiped for you.
+- **`WithDumpStateFn`** — what `GET /_control/state` returns so tests
+  can assert on the world. Nil renders null; one function that reads
+  whatever the seeds left, so the shape stays fixed while contents
+  vary per scenario.
+- **`WithExternals`** — fake services behind `/_control/world`.
+  Omit it when the app calls nothing outside itself.
+- **`WithBackground`** — starters running after the default seed
+  (agent runners, watchers); stopped on `Close`. Omit it unless
+  something must run beside the app.
 
-`Close` shuts everything down and removes the throwaway dirs — no
-residue between runs.
+`Close` stops the server. Stores, dirs, and handles are the caller's:
+create them before `Start`, close and remove them after.
 
-## Dynamic: built from shared state
+## Shared state lives outside
 
-Reach for this when handlers **and** seeds must close over the same
-store instances, and those stores must live in the throwaway dirs. If
-you build the stores yourself outside `Start`, they'd live on your
-disk, not the harness's — reseeds couldn't wipe them and parallel
-runs would collide. `Dynamic` inverts it: you open the state inside
-the harness dirs, then build the mount from it:
+When handlers and seeds must close over the same stores, create them
+before `Start` — on throwaway dirs from `MkDirs` so parallel runs and
+reseeds can't collide:
 
 ```go
-env, err := sandbox.Start(sandbox.Dynamic{
-    Open: func(d sandbox.Dirs) (io.Closer, error) {
-        return openStores(d.Data) // e.g. bbolt at d.Data/app.db
-    },
-    Build: func(d sandbox.Dirs, h io.Closer) (sandbox.Built, error) {
-        st := h.(*stores)
-        return sandbox.Built{
-            Mount: sandbox.Mount{
-                App: rest.App{Resources: []rest.Resource{notesResource(st)}},
-            },
-            Seeds: map[string]func(ctx context.Context) error{
-                // seeds mutate the SAME stores the handlers read —
-                // no reopen, no second instance to drift apart
-                "full":  func(ctx context.Context) error { return st.seedFull(ctx) },
-                "empty": func(ctx context.Context) error { return st.reset() },
-            },
-            Describe: func() any {
-                return map[string]int{"notes": st.count()}
-            },
-        }, nil
-    },
-}, sandbox.WithDefault("full"))
+dirs, cleanup, err := sandbox.MkDirs()
+if err != nil {
+    t.Fatal(err)
+}
+defer cleanup()
+store := openStores(dirs.Data) // e.g. bbolt at d.Data/app.db
+defer store.Close()
+
+mount := sandbox.Mount{App: rest.App{Resources: notesResources(store)}}
+env, err := sandbox.Start(mount,
+    sandbox.WithSeeds(map[string]func(ctx context.Context) error{
+        "full":  func(ctx context.Context) error { return store.SeedFull(ctx) }, // resets first
+        "empty": func(ctx context.Context) error { return store.Reset() },
+    }, "full"),
+)
 ```
 
-Lifetime rules that make it hermetic:
-
-- `Open` runs once. The handle stays stable across every reseed, so
-  runner subscriptions and handler captures never get swapped out
-  from under the running mount.
-- Reseed never reopens: it wipes the buckets (plus `External.Reset`)
-  and reruns the seed func on the same stores.
-- `Close` closes the handle once and removes the root.
-
-Rule of thumb: mount fully known up front → `Static`; handlers and
-seeds must share live stores in harness dirs → `Dynamic`.
+The same store object serves every reseed — runner subscriptions and
+handler captures never get swapped out, because nothing is reopened.
+`MkDirs` is a helper, not a harness contract: keep state in memory and
+skip it entirely.
 
 ## One port, one shape
 
@@ -166,16 +150,18 @@ explicit per-fire host wins, the mount host is the fallback.
 
 | Method | Path | What |
 |---|---|---|
-| `GET` | `/_control/state` | `Describe()` snapshot (nil renders null) |
-| `PUT` | `/_control/state` | `{"scenario": "x"}` — wipe + reseed + reset |
+| `GET` | `/_control/state` | `DumpStateFn()` snapshot (nil renders null) |
+| `PUT` | `/_control/state` | `{"scenario": "x"}` — reset externals, rerun seed |
 | `POST` | `/_control/seed` | compat alias for the above |
 | `GET` | `/_control/scenarios` | seed names |
 | `GET` | `/_control/world` | every external's `State()` |
 | `GET` / `PUT` | `/_control/world/:name` | one external's state / `Set` it |
 | `POST` | `/_control/world/:name/fire` | `Fire(host)` — dials the mount with `req.Host` set |
 
-`Env.Seed` drives the wipe+reseed over HTTP like any out-of-process
-driver would — tests never touch internals to change state.
+`Env.Seed` drives the reseed over HTTP like any out-of-process
+driver would — tests never touch internals to change state. Unknown
+scenarios and a default naming a missing seed both fail fast at the
+call that names them.
 
 ## Fakes and behavior
 
@@ -193,7 +179,8 @@ type External interface {
 
 `State` reports for `GET`, `Set` applies a `PUT` body, `Fire` dials the
 app with `req.Host` set to the given host (never the dial address),
-`Reset` restores defaults so reseed wipes under running services.
+`Reset` restores defaults so reseeds land cleanly under running
+services.
 
 Behavior control rule: app pages plus action endpoints go through
 `Mount.Extra` — the raw-handler escape hatch beside `Resources`,

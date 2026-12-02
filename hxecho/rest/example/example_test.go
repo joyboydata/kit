@@ -20,13 +20,11 @@ import (
 func TestServeWiring(t *testing.T) {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Static{
-		Mount: mount,
-		Seeds: seeds,
-		Describe: func() any {
+	env, err := sandbox.Start(mount,
+		sandbox.WithSeeds(seeds, "full"),
+		sandbox.WithDumpStateFn(func() any {
 			return map[string]int{"notes": len(store.List())}
-		},
-	}, sandbox.WithDefault("full"))
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}

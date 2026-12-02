@@ -15,13 +15,11 @@ import (
 func main() {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Static{
-		Mount: mount,
-		Seeds: seeds,
-		Describe: func() any {
+	env, err := sandbox.Start(mount,
+		sandbox.WithSeeds(seeds, ""),
+		sandbox.WithDumpStateFn(func() any {
 			return map[string]int{"t1": len(store.List("t1"))}
-		},
-	})
+		}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sandbox:", err)
 		os.Exit(1)

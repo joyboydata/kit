@@ -5,21 +5,14 @@
 // routing; FakeBase aliases BaseURL for callers that still drive fakes
 // over HTTP.
 //
-// Fakes are in-process Externals behind GET /_control/world. Per-run
-// state enters through Source seeds and leaves through Describe, with
-// the lifecycle handle as io.Closer. The harness creates a throwaway
-// root per run, wipes the buckets on reseed, and removes it on Close,
-// so seeds never manage temp lifetime themselves.
-//
-// Order is open -> resolve -> Register -> Default seed. Start makes the
-// throwaway Dirs, calls Source.open once (Static returns nil, so Mount.App
-// stays as-is with no builder), threads the handle plus Dirs into
-// Source.resolve to derive the Mount (capture-style Dynamic builders close
-// over the concrete open-created stores via kit Dirs directly), then
-// registers Mount.App (+ Extra) and runs the Default seed. Open owns the
-// handle lifetime: it closes once on Close, never across reseed, so runner
-// subscriptions and handler captures stay stable; reseed hermeticity comes
-// from wiping the buckets plus External.Reset, not from replacing objects.
+// The harness serves a Mount (always a rest.App) and owns the run
+// around it: seeds populate starting states, DumpStateFn snapshots the
+// current one for GET /_control/state, fakes are in-process Externals
+// behind GET /_control/world, and background starters run until Close.
+// State itself lives outside: stores are created, reset, and closed by
+// the caller (MkDirs provisions throwaway buckets for the common
+// filesystem shape), and every seed starts by resetting them —
+// reseed reruns seeds, it never wipes anything itself.
 //
 // Domain trap: apps that dispatch on Host (subdomain routers) serve the
 // wrong shape on a bare 127.0.0.1 URL. A webhook fire must dial the
@@ -57,7 +50,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -74,11 +66,34 @@ import (
 	"github.com/joyboydata/kit/hxecho/rest"
 )
 
-// Dirs are the throwaway buckets for one run.
+// Dirs are the throwaway buckets for one run: database, live apps,
+// and fork worktrees.
 type Dirs struct {
 	Data  string
 	Apps  string
 	Forks string
+}
+
+// MkDirs provisions throwaway buckets for stores that live on the
+// filesystem, returning them plus their cleanup. Callers that keep
+// state elsewhere skip it and manage their own lifetime.
+func MkDirs() (Dirs, func(), error) {
+	root, err := os.MkdirTemp("", "sandbox-*")
+	if err != nil {
+		return Dirs{}, nil, err
+	}
+	dirs := Dirs{
+		Data:  filepath.Join(root, "data"),
+		Apps:  filepath.Join(root, "apps"),
+		Forks: filepath.Join(root, "forks"),
+	}
+	for _, d := range []string{dirs.Data, dirs.Apps, dirs.Forks} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			_ = os.RemoveAll(root)
+			return Dirs{}, nil, err
+		}
+	}
+	return dirs, func() { _ = os.RemoveAll(root) }, nil
 }
 
 // Mount is one app shape on one port. Extra is the raw-handler escape
@@ -106,73 +121,32 @@ type External interface {
 	Reset()
 }
 
-// Built is the resolve-derived app surface. Mount handlers and seed
-// funcs close over the same open-created stores, so reseed never
-// replaces them out from under the running mount.
-type Built struct {
-	Mount    Mount
-	Seeds    map[string]func(ctx context.Context) error
-	Describe func() any
-}
-
-// Source is the polymorphic mount behind Start. Methods are unexported so
-// only kit constructs Sources: Static for the pure flow, Dynamic for the
-// open/build flow.
-type Source interface {
-	open(d Dirs) (io.Closer, error)
-	resolve(d Dirs, h io.Closer) (Built, error)
-}
-
-// Static is today's pure flow (nil-Open behavior): open returns a nil
-// handle, resolve returns the Mount/Seeds/Describe as Built.
-type Static struct {
-	Mount    Mount
-	Seeds    map[string]func(ctx context.Context) error
-	Describe func() any
-}
-
-func (s Static) open(_ Dirs) (io.Closer, error) { return nil, nil }
-
-func (s Static) resolve(_ Dirs, _ io.Closer) (Built, error) {
-	return Built(s), nil
-}
-
-// Dynamic is today's Build path: open calls Open, resolve calls Build
-// with the Dirs plus the open handle.
-type Dynamic struct {
-	Open  func(d Dirs) (io.Closer, error)
-	Build func(d Dirs, handle io.Closer) (Built, error)
-}
-
-func (d Dynamic) open(dirs Dirs) (io.Closer, error) {
-	if d.Open == nil {
-		return nil, nil
-	}
-	return d.Open(dirs)
-}
-
-func (d Dynamic) resolve(dirs Dirs, h io.Closer) (Built, error) {
-	if d.Build == nil {
-		return Built{}, nil
-	}
-	return d.Build(dirs, h)
-}
-
-// Option configures a run. Only the Source is required; everything
-// else has a zero-value default (no externals, wipe-only boot, no
-// background starters).
+// Option configures a run. Only the Mount is required; everything
+// else has a zero-value default (no seeds, no dump, no externals,
+// no background starters).
 type Option func(*options)
 
 type options struct {
-	externals  []External
+	seeds      map[string]func(ctx context.Context) error
 	def        string
+	dumpState  func() any
+	externals  []External
 	background []func(ctx context.Context) error
 }
 
-// WithDefault applies the seed scenario at boot ("" means wipe-only).
-// Env.Seed switches scenario later without restarting.
-func WithDefault(seed string) Option {
-	return func(o *options) { o.def = seed }
+// WithSeeds sets the named starting states plus the default applied at
+// boot. The default lives here so it can never name a missing seed.
+// Every seed starts by resetting its stores — reseed reruns seeds, it
+// never wipes anything itself.
+func WithSeeds(seeds map[string]func(ctx context.Context) error, def string) Option {
+	return func(o *options) { o.seeds = seeds; o.def = def }
+}
+
+// WithDumpStateFn snapshots the current state for GET /_control/state
+// (nil renders null). One function: it reads whatever the seeds left,
+// so the shape stays fixed while contents vary per scenario.
+func WithDumpStateFn(fn func() any) Option {
+	return func(o *options) { o.dumpState = fn }
 }
 
 // WithExternals registers fake services behind /_control/world.
@@ -201,65 +175,32 @@ type Env struct {
 	Close     func()
 }
 
-// Start boots the mount in-process on an ephemeral port: Static for
-// the pure flow, Dynamic for the open/build flow. Describe snapshots
-// state for GET /_control/state (nil renders null).
-func Start(source Source, opts ...Option) (*Env, error) {
-	if source == nil {
-		return nil, fmt.Errorf("sandbox: Start requires a Source (Static or Dynamic)")
-	}
+// Start boots the mount in-process on an ephemeral port and serves
+// it until Close. State lives outside: the caller creates, resets, and
+// closes its stores (MkDirs provisions throwaway buckets for the common
+// filesystem shape); Start only registers, seeds, and serves.
+func Start(mount Mount, opts ...Option) (*Env, error) {
 	var cfg options
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
-	root, err := os.MkdirTemp("", "sandbox-*")
-	if err != nil {
-		return nil, err
-	}
-	dirs := Dirs{
-		Data:  filepath.Join(root, "data"),
-		Apps:  filepath.Join(root, "apps"),
-		Forks: filepath.Join(root, "forks"),
-	}
-	for _, d := range []string{dirs.Data, dirs.Apps, dirs.Forks} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			_ = os.RemoveAll(root)
-			return nil, err
+	if cfg.def != "" {
+		if _, ok := cfg.seeds[cfg.def]; !ok {
+			return nil, fmt.Errorf("sandbox: default seed %q not in seeds", cfg.def)
 		}
 	}
 
-	h := &harness{externals: cfg.externals, dirs: dirs, root: root}
-
-	// Open-first: stores exist before the mount registers, so builders
-	// close over kit Dirs directly instead of a caller-owned mirror.
-	handle, err := source.open(dirs)
-	if err != nil {
-		_ = os.RemoveAll(root)
-		return nil, err
+	h := &harness{
+		externals: cfg.externals,
+		mount:     mount,
+		seeds:     cfg.seeds,
+		dumpState: cfg.dumpState,
 	}
-	h.handle = handle
-	built, err := source.resolve(dirs, handle)
-	if err != nil {
-		if h.handle != nil {
-			_ = h.handle.Close()
-			h.handle = nil
-		}
-		_ = os.RemoveAll(root)
-		return nil, err
-	}
-	h.mount = built.Mount
-	h.seeds = built.Seeds
-	h.describeFn = built.Describe
 
 	e := echo.New()
 	if err := h.mount.App.Register(e); err != nil {
-		if h.handle != nil {
-			_ = h.handle.Close()
-			h.handle = nil
-		}
-		_ = os.RemoveAll(root)
 		return nil, err
 	}
 	e.GET("/_control/state", h.serveGetState)
@@ -276,11 +217,6 @@ func Start(source Source, opts ...Option) (*Env, error) {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		if h.handle != nil {
-			_ = h.handle.Close()
-			h.handle = nil
-		}
-		_ = os.RemoveAll(root)
 		return nil, err
 	}
 	h.srv = &http.Server{Handler: e}
@@ -366,8 +302,8 @@ func Start(source Source, opts ...Option) (*Env, error) {
 }
 
 // Run boots the run and blocks until a signal tears it down.
-func Run(source Source, opts ...Option) error {
-	env, err := Start(source, opts...)
+func Run(mount Mount, opts ...Option) error {
+	env, err := Start(mount, opts...)
 	if err != nil {
 		return err
 	}
@@ -383,25 +319,21 @@ func Run(source Source, opts ...Option) error {
 // before Register. The handle opens once and closes once; reseed never
 // touches it.
 type harness struct {
-	mu         sync.Mutex
-	externals  []External
-	dirs       Dirs
-	root       string
-	handle     io.Closer
-	mount      Mount
-	seeds      map[string]func(ctx context.Context) error
-	describeFn func() any
-	scenario   string
+	mu        sync.Mutex
+	externals []External
+	mount     Mount
+	seeds     map[string]func(ctx context.Context) error
+	dumpState func() any
+	scenario  string
 
 	srv  *http.Server
 	stop context.CancelFunc
 	bg   sync.WaitGroup
 }
 
-// reseed wipes the buckets, resets externals, and runs the scenario.
-// Empty means wipe-only. The Open handle stays stable across reseed so
-// Mount captures and runner subscriptions survive; hermeticity comes
-// from the wipe plus Reset, not from reopening.
+// reseed resets externals and runs the scenario. Empty means run
+// nothing. Seeds reset their own stores first — reseed reruns seeds,
+// it never wipes anything itself.
 func (h *harness) reseed(scenario string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -409,14 +341,6 @@ func (h *harness) reseed(scenario string) error {
 	seed, ok := h.seeds[scenario]
 	if scenario != "" && !ok {
 		return fmt.Errorf("sandbox: unknown scenario %q", scenario)
-	}
-	for _, d := range []string{h.dirs.Data, h.dirs.Apps, h.dirs.Forks} {
-		if err := os.RemoveAll(d); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
 	}
 	for _, ext := range h.externals {
 		if ext != nil {
@@ -433,10 +357,10 @@ func (h *harness) reseed(scenario string) error {
 }
 
 func (h *harness) describe() any {
-	if h.describeFn == nil {
+	if h.dumpState == nil {
 		return nil
 	}
-	return h.describeFn()
+	return h.dumpState()
 }
 
 func (h *harness) report() map[string]any {
@@ -570,11 +494,4 @@ func (h *harness) shutdown(ctx context.Context) {
 	if h.srv != nil {
 		_ = h.srv.Shutdown(ctx)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.handle != nil {
-		_ = h.handle.Close()
-		h.handle = nil
-	}
-	_ = os.RemoveAll(h.root)
 }

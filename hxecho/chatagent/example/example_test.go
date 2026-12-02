@@ -18,13 +18,11 @@ import (
 func TestServeWiring(t *testing.T) {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Static{
-		Mount: mount,
-		Seeds: seeds,
-		Describe: func() any {
+	env, err := sandbox.Start(mount,
+		sandbox.WithSeeds(seeds, ""),
+		sandbox.WithDumpStateFn(func() any {
 			return map[string]int{"t1": len(store.List("t1"))}
-		},
-	})
+		}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +117,7 @@ func TestServeWiring(t *testing.T) {
 func TestFailedSeed(t *testing.T) {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Static{Mount: mount, Seeds: seeds})
+	env, err := sandbox.Start(mount, sandbox.WithSeeds(seeds, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
