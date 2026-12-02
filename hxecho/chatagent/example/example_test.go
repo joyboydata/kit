@@ -18,13 +18,11 @@ import (
 func TestServeWiring(t *testing.T) {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Config{ //nolint:staticcheck // sanctioned Source use; whole-Config marker removal pending
-		Source: sandbox.Static{
-			Mount: mount,
-			Seeds: seeds,
-			Describe: func() any {
-				return map[string]int{"t1": len(store.List("t1"))}
-			},
+	env, err := sandbox.Start(sandbox.Static{
+		Mount: mount,
+		Seeds: seeds,
+		Describe: func() any {
+			return map[string]int{"t1": len(store.List("t1"))}
 		},
 	})
 	if err != nil {
@@ -121,9 +119,7 @@ func TestServeWiring(t *testing.T) {
 func TestFailedSeed(t *testing.T) {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Config{ //nolint:staticcheck // sanctioned Source use; whole-Config marker removal pending
-		Source: sandbox.Static{Mount: mount, Seeds: seeds},
-	})
+	env, err := sandbox.Start(sandbox.Static{Mount: mount, Seeds: seeds})
 	if err != nil {
 		t.Fatal(err)
 	}

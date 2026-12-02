@@ -6,7 +6,7 @@
 // over HTTP.
 //
 // Fakes are in-process Externals behind GET /_control/world. Per-run
-// state enters through Config seeds and leaves through Describe, with
+// state enters through Source seeds and leaves through Describe, with
 // the lifecycle handle as io.Closer. The harness creates a throwaway
 // root per run, wipes the buckets on reseed, and removes it on Close,
 // so seeds never manage temp lifetime themselves.
@@ -158,94 +158,34 @@ func (d Dynamic) resolve(dirs Dirs, h io.Closer) (Built, error) {
 	return d.Build(dirs, h)
 }
 
-// legacySource preserves the deprecated Config fields with the old merge
-// semantics: base Mount/Seeds/Describe, replaced by Build's non-nil
-// results. Pure-legacy configs are equivalent to Static (no Open/Build)
-// or Dynamic (no Mount/Seeds/Describe); only mixed configs need this
-// adapter.
-type legacySource struct {
-	mount    Mount
-	seeds    map[string]func(ctx context.Context) error
-	describe func() any
-	openFn   func(d Dirs) (io.Closer, error)
-	buildFn  func(d Dirs, handle io.Closer) (Built, error)
+// Option configures a run. Only the Source is required; everything
+// else has a zero-value default (no externals, wipe-only boot, no
+// background starters).
+type Option func(*options)
+
+type options struct {
+	externals  []External
+	def        string
+	background []func(ctx context.Context) error
 }
 
-func (l legacySource) open(dirs Dirs) (io.Closer, error) {
-	if l.openFn == nil {
-		return nil, nil
-	}
-	return l.openFn(dirs)
+// WithDefault applies the seed scenario at boot ("" means wipe-only).
+// Env.Seed switches scenario later without restarting.
+func WithDefault(seed string) Option {
+	return func(o *options) { o.def = seed }
 }
 
-func (l legacySource) resolve(dirs Dirs, h io.Closer) (Built, error) {
-	b := Built{Mount: l.mount, Seeds: l.seeds, Describe: l.describe}
-	if l.buildFn == nil {
-		return b, nil
-	}
-	built, err := l.buildFn(dirs, h)
-	if err != nil {
-		return Built{}, err
-	}
-	b.Mount = built.Mount
-	if built.Seeds != nil {
-		b.Seeds = built.Seeds
-	}
-	if built.Describe != nil {
-		b.Describe = built.Describe
-	}
-	return b, nil
+// WithExternals registers fake services behind /_control/world.
+// Each external resets on reseed so wipes land under running services.
+func WithExternals(ext ...External) Option {
+	return func(o *options) { o.externals = ext }
 }
 
-// Config wires the run. Source is the mount: Static for the pure flow,
-// Dynamic for the open/build flow. Describe snapshots state for GET
-// /_control/state (nil renders null). Background starters run after the
-// default seed and stop on Close; they must tolerate reseed wiping the
-// buckets underneath them.
-//
-// Deprecated: Mount, Seeds, Describe, Open, Build are still accepted and
-// mapped internally (pure Mount/Seeds/Describe to Static, pure Open/Build
-// to Dynamic, mixed to the old merge). New code must set Source and leave
-// them unset; setting both returns an error from Start/Run.
-type Config struct {
-	Source     Source
-	Externals  []External
-	Default    string
-	Background []func(ctx context.Context) error
-
-	// Deprecated: use Source (Static/Dynamic) instead.
-	Mount    Mount
-	Seeds    map[string]func(ctx context.Context) error
-	Describe func() any
-	Open     func(d Dirs) (io.Closer, error)
-	Build    func(d Dirs, handle io.Closer) (Built, error)
-}
-
-// effectiveSource maps Config to the single polymorphic Source. Pure
-// deprecated configs become Static/Dynamic directly; mixed ones keep the
-// old merge via legacySource.
-func (c Config) effectiveSource() (Source, error) {
-	if c.Source != nil {
-		if c.Mount.App.Resources != nil || c.Mount.Host != "" || c.Mount.Extra != nil ||
-			c.Seeds != nil || c.Describe != nil || c.Open != nil || c.Build != nil {
-			return nil, fmt.Errorf("sandbox: Config.Source set with deprecated Mount/Seeds/Describe/Open/Build; use Static/Dynamic only")
-		}
-		return c.Source, nil
-	}
-	if c.Open == nil && c.Build == nil {
-		return Static{Mount: c.Mount, Seeds: c.Seeds, Describe: c.Describe}, nil
-	}
-	if c.Mount.App.Resources == nil && c.Mount.Host == "" && c.Mount.Extra == nil &&
-		c.Seeds == nil && c.Describe == nil {
-		return Dynamic{Open: c.Open, Build: c.Build}, nil
-	}
-	return legacySource{
-		mount:    c.Mount,
-		seeds:    c.Seeds,
-		describe: c.Describe,
-		openFn:   c.Open,
-		buildFn:  c.Build,
-	}, nil
+// WithBackground runs starters after the default seed and stops them
+// on Close. Starters must tolerate reseed wiping the buckets
+// underneath them.
+func WithBackground(bg ...func(ctx context.Context) error) Option {
+	return func(o *options) { o.background = bg }
 }
 
 // Env is the live run. WebClient carries a jar and dials 127.0.0.1 for
@@ -261,8 +201,19 @@ type Env struct {
 	Close     func()
 }
 
-// Start boots the mount in-process on an ephemeral port.
-func Start(cfg Config) (*Env, error) {
+// Start boots the mount in-process on an ephemeral port: Static for
+// the pure flow, Dynamic for the open/build flow. Describe snapshots
+// state for GET /_control/state (nil renders null).
+func Start(source Source, opts ...Option) (*Env, error) {
+	if source == nil {
+		return nil, fmt.Errorf("sandbox: Start requires a Source (Static or Dynamic)")
+	}
+	var cfg options
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	root, err := os.MkdirTemp("", "sandbox-*")
 	if err != nil {
 		return nil, err
@@ -279,23 +230,17 @@ func Start(cfg Config) (*Env, error) {
 		}
 	}
 
-	h := &harness{externals: cfg.Externals, dirs: dirs, root: root}
-
-	src, err := cfg.effectiveSource()
-	if err != nil {
-		_ = os.RemoveAll(root)
-		return nil, err
-	}
+	h := &harness{externals: cfg.externals, dirs: dirs, root: root}
 
 	// Open-first: stores exist before the mount registers, so builders
 	// close over kit Dirs directly instead of a caller-owned mirror.
-	handle, err := src.open(dirs)
+	handle, err := source.open(dirs)
 	if err != nil {
 		_ = os.RemoveAll(root)
 		return nil, err
 	}
 	h.handle = handle
-	built, err := src.resolve(dirs, handle)
+	built, err := source.resolve(dirs, handle)
 	if err != nil {
 		if h.handle != nil {
 			_ = h.handle.Close()
@@ -340,8 +285,8 @@ func Start(cfg Config) (*Env, error) {
 	}
 	h.srv = &http.Server{Handler: e}
 
-	if cfg.Default != "" {
-		if err := h.reseed(cfg.Default); err != nil {
+	if cfg.def != "" {
+		if err := h.reseed(cfg.def); err != nil {
 			_ = ln.Close()
 			h.shutdown(context.Background())
 			return nil, err
@@ -353,7 +298,7 @@ func Start(cfg Config) (*Env, error) {
 
 	runCtx, stop := context.WithCancel(context.Background())
 	h.stop = stop
-	for _, bg := range cfg.Background {
+	for _, bg := range cfg.background {
 		if bg == nil {
 			continue
 		}
@@ -421,8 +366,8 @@ func Start(cfg Config) (*Env, error) {
 }
 
 // Run boots the run and blocks until a signal tears it down.
-func Run(cfg Config) error {
-	env, err := Start(cfg)
+func Run(source Source, opts ...Option) error {
+	env, err := Start(source, opts...)
 	if err != nil {
 		return err
 	}

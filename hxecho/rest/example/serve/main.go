@@ -21,16 +21,13 @@ func main() {
 
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Config{
-		Source: sandbox.Static{
-			Mount: mount,
-			Seeds: seeds,
-			Describe: func() any {
-				return map[string]int{"notes": len(store.List())}
-			},
+	env, err := sandbox.Start(sandbox.Static{
+		Mount: mount,
+		Seeds: seeds,
+		Describe: func() any {
+			return map[string]int{"notes": len(store.List())}
 		},
-		Default: *seed,
-	})
+	}, sandbox.WithDefault(*seed))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sandbox:", err)
 		os.Exit(1)

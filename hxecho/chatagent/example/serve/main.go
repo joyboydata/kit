@@ -15,13 +15,11 @@ import (
 func main() {
 	store := demo.NewMemStore()
 	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(sandbox.Config{ //nolint:staticcheck // sanctioned Source use; whole-Config marker removal pending
-		Source: sandbox.Static{
-			Mount: mount,
-			Seeds: seeds,
-			Describe: func() any {
-				return map[string]int{"t1": len(store.List("t1"))}
-			},
+	env, err := sandbox.Start(sandbox.Static{
+		Mount: mount,
+		Seeds: seeds,
+		Describe: func() any {
+			return map[string]int{"t1": len(store.List("t1"))}
 		},
 	})
 	if err != nil {

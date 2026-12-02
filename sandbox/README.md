@@ -8,16 +8,13 @@ cookie-jar client.
 ## Mount
 
 ```go
-env, err := sandbox.Start(sandbox.Config{
-    Source: sandbox.Static{
-        Mount: sandbox.Mount{App: app},
-        Seeds: map[string]func(ctx context.Context) error{
-            "published": seedPublished,
-        },
-        Describe: currentState,
+env, err := sandbox.Start(sandbox.Static{
+    Mount: sandbox.Mount{App: app},
+    Seeds: map[string]func(ctx context.Context) error{
+        "published": seedPublished,
     },
-    Default: "published",
-})
+    Describe: currentState,
+}, sandbox.WithDefault("published"))
 if err != nil {
     t.Fatal(err)
 }
@@ -51,31 +48,28 @@ throwaway dirs, the mount can't be a fixed value — it has to be
 derived from opened state:
 
 ```go
-env, err := sandbox.Start(sandbox.Config{
-    Source: sandbox.Dynamic{
-        Open: func(d sandbox.Dirs) (io.Closer, error) {
-            return openStores(d.Data) // e.g. bbolt at d.Data/app.db
-        },
-        Build: func(d sandbox.Dirs, h io.Closer) (sandbox.Built, error) {
-            st := h.(*stores)
-            return sandbox.Built{
-                Mount: sandbox.Mount{
-                    App: rest.App{Resources: []rest.Resource{notesResource(st)}},
-                },
-                Seeds: map[string]func(ctx context.Context) error{
-                    // seeds mutate the SAME stores the handlers read —
-                    // no reopen, no second instance to drift apart
-                    "full":  func(ctx context.Context) error { return st.seedFull(ctx) },
-                    "empty": func(ctx context.Context) error { return st.reset() },
-                },
-                Describe: func() any {
-                    return map[string]int{"notes": st.count()}
-                },
-            }, nil
-        },
+env, err := sandbox.Start(sandbox.Dynamic{
+    Open: func(d sandbox.Dirs) (io.Closer, error) {
+        return openStores(d.Data) // e.g. bbolt at d.Data/app.db
     },
-    Default: "full",
-})
+    Build: func(d sandbox.Dirs, h io.Closer) (sandbox.Built, error) {
+        st := h.(*stores)
+        return sandbox.Built{
+            Mount: sandbox.Mount{
+                App: rest.App{Resources: []rest.Resource{notesResource(st)}},
+            },
+            Seeds: map[string]func(ctx context.Context) error{
+                // seeds mutate the SAME stores the handlers read —
+                // no reopen, no second instance to drift apart
+                "full":  func(ctx context.Context) error { return st.seedFull(ctx) },
+                "empty": func(ctx context.Context) error { return st.reset() },
+            },
+            Describe: func() any {
+                return map[string]int{"notes": st.count()}
+            },
+        }, nil
+    },
+}, sandbox.WithDefault("full"))
 ```
 
 Rule of thumb: mount fully known up front → `Static`; handlers and

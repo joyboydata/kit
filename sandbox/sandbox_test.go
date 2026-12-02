@@ -107,35 +107,35 @@ func (s *stubExternal) fired() string {
 	return s.firedHost
 }
 
-func testConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.Config {
-	return sandbox.Config{
-		Source: sandbox.Static{
-			Mount: sandbox.Mount{
-				App: stubApp(),
-				Extra: func(e *echo.Echo) {
-					e.POST("/hook", func(c *echo.Context) error {
-						hookMu.Lock()
-						*hookSeen = c.Request().Host
-						hookMu.Unlock()
-						return c.NoContent(http.StatusOK)
-					})
-				},
-			},
-			Seeds: map[string]func(ctx context.Context) error{
-				"alpha": func(_ context.Context) error {
-					return ext.Set(map[string]any{"email": "alpha@example.com"})
-				},
-				"beta": func(_ context.Context) error {
-					return ext.Set(map[string]any{"email": "beta@example.com"})
-				},
-			},
-			Describe: func() any {
-				return ext.State()
+func testSource(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.Source {
+	return sandbox.Static{
+		Mount: sandbox.Mount{
+			App: stubApp(),
+			Extra: func(e *echo.Echo) {
+				e.POST("/hook", func(c *echo.Context) error {
+					hookMu.Lock()
+					*hookSeen = c.Request().Host
+					hookMu.Unlock()
+					return c.NoContent(http.StatusOK)
+				})
 			},
 		},
-		Externals: []sandbox.External{ext},
-		Default:   "alpha",
+		Seeds: map[string]func(ctx context.Context) error{
+			"alpha": func(_ context.Context) error {
+				return ext.Set(map[string]any{"email": "alpha@example.com"})
+			},
+			"beta": func(_ context.Context) error {
+				return ext.Set(map[string]any{"email": "beta@example.com"})
+			},
+		},
+		Describe: func() any {
+			return ext.State()
+		},
 	}
+}
+
+func testOpts(ext *stubExternal) []sandbox.Option {
+	return []sandbox.Option{sandbox.WithExternals(ext), sandbox.WithDefault("alpha")}
 }
 
 func get(t *testing.T, client *http.Client, url string) (int, string) {
@@ -153,7 +153,7 @@ func TestStateRoutes(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	env, err := sandbox.Start(testConfig(ext, &hookSeen, &hookMu))
+	env, err := sandbox.Start(testSource(ext, &hookSeen, &hookMu), testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,18 +209,16 @@ func TestWorldFireBackground(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	cfg := testConfig(ext, &hookSeen, &hookMu)
+	src := testSource(ext, &hookSeen, &hookMu)
 	started := make(chan struct{})
 	stopped := make(chan struct{})
-	cfg.Background = []func(ctx context.Context) error{
-		func(ctx context.Context) error {
-			close(started)
-			<-ctx.Done()
-			close(stopped)
-			return ctx.Err()
-		},
+	bg := func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return ctx.Err()
 	}
-	env, err := sandbox.Start(cfg)
+	env, err := sandbox.Start(src, append(testOpts(ext), sandbox.WithBackground(bg))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,59 +323,57 @@ func TestOpenFirstCapture(t *testing.T) {
 	var opened *captureStore
 	var buildDirs sandbox.Dirs
 
-	cfg := sandbox.Config{
-		Source: sandbox.Dynamic{
-			Open: func(d sandbox.Dirs) (io.Closer, error) {
-				openCalls++
-				// kit Dirs already exist; capture-style apps use them directly.
-				for _, dir := range []string{d.Data, d.Apps, d.Forks} {
-					if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-						return nil, fmt.Errorf("sandbox: missing dir %s", dir)
-					}
+	src := sandbox.Dynamic{
+		Open: func(d sandbox.Dirs) (io.Closer, error) {
+			openCalls++
+			// kit Dirs already exist; capture-style apps use them directly.
+			for _, dir := range []string{d.Data, d.Apps, d.Forks} {
+				if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+					return nil, fmt.Errorf("sandbox: missing dir %s", dir)
 				}
-				if err := os.WriteFile(filepath.Join(d.Data, "marker.txt"), []byte("kit-dirs"), 0o644); err != nil {
-					return nil, err
-				}
-				opened = &captureStore{msg: "open-created", dirs: d}
-				return opened, nil
-			},
-			Build: func(d sandbox.Dirs, handle io.Closer) (sandbox.Built, error) {
-				st, ok := handle.(*captureStore)
-				if !ok {
-					return sandbox.Built{}, fmt.Errorf("sandbox: handle is %T, want *captureStore", handle)
-				}
-				buildDirs = d
-				app := rest.App{
-					Resources: []rest.Resource{
-						{
-							Path: "/",
-							Representations: []rest.Representation{
-								{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
-									raw, err := os.ReadFile(filepath.Join(st.dirs.Data, "marker.txt"))
-									marker := "missing"
-									if err == nil {
-										marker = string(raw)
-									}
-									return text(st.get() + "|" + marker), nil
-								}},
-							},
+			}
+			if err := os.WriteFile(filepath.Join(d.Data, "marker.txt"), []byte("kit-dirs"), 0o644); err != nil {
+				return nil, err
+			}
+			opened = &captureStore{msg: "open-created", dirs: d}
+			return opened, nil
+		},
+		Build: func(d sandbox.Dirs, handle io.Closer) (sandbox.Built, error) {
+			st, ok := handle.(*captureStore)
+			if !ok {
+				return sandbox.Built{}, fmt.Errorf("sandbox: handle is %T, want *captureStore", handle)
+			}
+			buildDirs = d
+			app := rest.App{
+				Resources: []rest.Resource{
+					{
+						Path: "/",
+						Representations: []rest.Representation{
+							{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
+								raw, err := os.ReadFile(filepath.Join(st.dirs.Data, "marker.txt"))
+								marker := "missing"
+								if err == nil {
+									marker = string(raw)
+								}
+								return text(st.get() + "|" + marker), nil
+							}},
 						},
 					},
-				}
-				return sandbox.Built{
-					Mount: sandbox.Mount{App: app},
-					Seeds: map[string]func(ctx context.Context) error{
-						"greet": func(_ context.Context) error {
-							st.set("seeded-hi")
-							return nil
-						},
+				},
+			}
+			return sandbox.Built{
+				Mount: sandbox.Mount{App: app},
+				Seeds: map[string]func(ctx context.Context) error{
+					"greet": func(_ context.Context) error {
+						st.set("seeded-hi")
+						return nil
 					},
-					Describe: func() any { return st.get() },
-				}, nil
-			},
+				},
+				Describe: func() any { return st.get() },
+			}, nil
 		},
 	}
-	env, err := sandbox.Start(cfg)
+	env, err := sandbox.Start(src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,12 +416,6 @@ func TestOpenFirstCapture(t *testing.T) {
 	}
 }
 
-func staticWithMount(cfg sandbox.Config, mount sandbox.Mount) sandbox.Static {
-	st := cfg.Source.(sandbox.Static)
-	st.Mount = mount
-	return st
-}
-
 func getHost(t *testing.T, client *http.Client, url, host string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, url, nil)
@@ -449,8 +439,7 @@ func TestExtraRawHatch(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	cfg := testConfig(ext, &hookSeen, &hookMu)
-	st := cfg.Source.(sandbox.Static)
+	st := testSource(ext, &hookSeen, &hookMu).(sandbox.Static)
 	keep := st.Mount.Extra
 	st.Mount.Extra = func(e *echo.Echo) {
 		keep(e)
@@ -461,8 +450,7 @@ func TestExtraRawHatch(t *testing.T) {
 			return c.String(http.StatusOK, c.Request().Host)
 		})
 	}
-	cfg.Source = st
-	env, err := sandbox.Start(cfg)
+	env, err := sandbox.Start(st, testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,9 +483,8 @@ func TestExtraRawHatch(t *testing.T) {
 	}
 }
 
-func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.Config {
-	cfg := testConfig(ext, hookSeen, hookMu)
-	st := cfg.Source.(sandbox.Static)
+func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) (sandbox.Source, []sandbox.Option) {
+	st := testSource(ext, hookSeen, hookMu).(sandbox.Static)
 	mount := st.Mount
 	mount.Host = "billing.app.example"
 	keep := mount.Extra
@@ -530,8 +517,8 @@ func payConfig(ext *stubExternal, hookSeen *string, hookMu *sync.Mutex) sandbox.
 			return c.JSON(http.StatusOK, map[string]string{"activated": req.Email, "host": host})
 		})
 	}
-	cfg.Source = staticWithMount(cfg, mount)
-	return cfg
+	st.Mount = mount
+	return st, testOpts(ext)
 }
 
 // TestBehavioralPayFlow reconciles the Fakes-mux ask against the FINAL
@@ -542,7 +529,8 @@ func TestBehavioralPayFlow(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	env, err := sandbox.Start(payConfig(ext, &hookSeen, &hookMu))
+	src, opts := payConfig(ext, &hookSeen, &hookMu)
+	env, err := sandbox.Start(src, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,11 +587,9 @@ func TestMountHostDefault(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	cfg := testConfig(ext, &hookSeen, &hookMu)
-	st := cfg.Source.(sandbox.Static)
+	st := testSource(ext, &hookSeen, &hookMu).(sandbox.Static)
 	st.Mount.Host = "billing.app.example"
-	cfg.Source = st
-	env, err := sandbox.Start(cfg)
+	env, err := sandbox.Start(st, testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +635,7 @@ func TestSingleIdentityScope(t *testing.T) {
 	var hookSeen string
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	env, err := sandbox.Start(testConfig(ext, &hookSeen, &hookMu))
+	env, err := sandbox.Start(testSource(ext, &hookSeen, &hookMu), testOpts(ext)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,42 +659,6 @@ func TestSingleIdentityScope(t *testing.T) {
 	}
 }
 
-// TestLegacyShim locks the backwards-compat path: deprecated Config fields
-// still boot (pure Mount/Seeds/Describe maps to Static internally), and
-// mixing Source with legacy fields is an error.
-func TestLegacyShim(t *testing.T) {
-	var hookSeen string
-	var hookMu sync.Mutex
-	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
-	legacy := sandbox.Config{
-		Mount:     sandbox.Mount{App: stubApp()},
-		Externals: []sandbox.External{ext},
-		Seeds: map[string]func(ctx context.Context) error{
-			"alpha": func(_ context.Context) error {
-				return ext.Set(map[string]any{"email": "alpha@example.com"})
-			},
-		},
-		Default:  "alpha",
-		Open:     func(_ sandbox.Dirs) (io.Closer, error) { return io.NopCloser(nil), nil },
-		Describe: func() any { return ext.State() },
-	}
-	env, err := sandbox.Start(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer env.Close()
-	client := env.WebClient()
-	if code, body := get(t, client, env.BaseURL+"/_control/state"); code != http.StatusOK || !strings.Contains(body, "alpha@example.com") {
-		t.Fatalf("legacy shim state = %d %q, want default Describe", code, body)
-	}
-
-	conflict := legacy
-	conflict.Source = sandbox.Static{Mount: sandbox.Mount{App: stubApp()}}
-	if _, err := sandbox.Start(conflict); err == nil {
-		t.Fatal("Source+legacy = nil, want conflict error")
-	}
-}
-
 // TestDynamicControlParity proves all 8 _control routes work on the Dynamic
 // path too: state GET/PUT, seed compat POST, scenarios GET, world
 // GET/GET-by-name/PUT/POST-fire.
@@ -717,41 +667,37 @@ func TestDynamicControlParity(t *testing.T) {
 	var hookMu sync.Mutex
 	ext := &stubExternal{email: "fake@example.com", hookSeen: &hookSeen, hookMu: &hookMu}
 	openCalls := 0
-	cfg := sandbox.Config{
-		Source: sandbox.Dynamic{
-			Open: func(_ sandbox.Dirs) (io.Closer, error) {
-				openCalls++
-				return io.NopCloser(nil), nil
-			},
-			Build: func(_ sandbox.Dirs, _ io.Closer) (sandbox.Built, error) {
-				return sandbox.Built{
-					Mount: sandbox.Mount{
-						App: stubApp(),
-						Extra: func(e *echo.Echo) {
-							e.POST("/hook", func(c *echo.Context) error {
-								hookMu.Lock()
-								hookSeen = c.Request().Host
-								hookMu.Unlock()
-								return c.NoContent(http.StatusOK)
-							})
-						},
-					},
-					Seeds: map[string]func(ctx context.Context) error{
-						"alpha": func(_ context.Context) error {
-							return ext.Set(map[string]any{"email": "alpha@example.com"})
-						},
-						"beta": func(_ context.Context) error {
-							return ext.Set(map[string]any{"email": "beta@example.com"})
-						},
-					},
-					Describe: func() any { return ext.State() },
-				}, nil
-			},
+	src := sandbox.Dynamic{
+		Open: func(_ sandbox.Dirs) (io.Closer, error) {
+			openCalls++
+			return io.NopCloser(nil), nil
 		},
-		Externals: []sandbox.External{ext},
-		Default:   "alpha",
+		Build: func(_ sandbox.Dirs, _ io.Closer) (sandbox.Built, error) {
+			return sandbox.Built{
+				Mount: sandbox.Mount{
+					App: stubApp(),
+					Extra: func(e *echo.Echo) {
+						e.POST("/hook", func(c *echo.Context) error {
+							hookMu.Lock()
+							hookSeen = c.Request().Host
+							hookMu.Unlock()
+							return c.NoContent(http.StatusOK)
+						})
+					},
+				},
+				Seeds: map[string]func(ctx context.Context) error{
+					"alpha": func(_ context.Context) error {
+						return ext.Set(map[string]any{"email": "alpha@example.com"})
+					},
+					"beta": func(_ context.Context) error {
+						return ext.Set(map[string]any{"email": "beta@example.com"})
+					},
+				},
+				Describe: func() any { return ext.State() },
+			}, nil
+		},
 	}
-	env, err := sandbox.Start(cfg)
+	env, err := sandbox.Start(src, sandbox.WithExternals(ext), sandbox.WithDefault("alpha"))
 	if err != nil {
 		t.Fatal(err)
 	}
