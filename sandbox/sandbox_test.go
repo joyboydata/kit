@@ -16,7 +16,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
-	v2 "github.com/joyboydata/kit/hxkit/v2"
+	"github.com/joyboydata/kit/hxecho/rest"
 	sandbox "github.com/joyboydata/kit/sandbox"
 )
 
@@ -27,12 +27,12 @@ func text(s string) templ.Component {
 	})
 }
 
-func stubApp() v2.App {
-	return v2.App{
-		Resources: []v2.Resource{
+func stubApp() rest.App {
+	return rest.App{
+		Resources: []rest.Resource{
 			{
 				Path: "/",
-				Representations: []v2.Representation{
+				Representations: []rest.Representation{
 					{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 						return text("hello"), nil
 					}},
@@ -347,11 +347,11 @@ func TestOpenFirstCapture(t *testing.T) {
 					return sandbox.Built{}, fmt.Errorf("sandbox: handle is %T, want *captureStore", handle)
 				}
 				buildDirs = d
-				app := v2.App{
-					Resources: []v2.Resource{
+				app := rest.App{
+					Resources: []rest.Resource{
 						{
 							Path: "/",
-							Representations: []v2.Representation{
+							Representations: []rest.Representation{
 								{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 									raw, err := os.ReadFile(filepath.Join(st.dirs.Data, "marker.txt"))
 									marker := "missing"

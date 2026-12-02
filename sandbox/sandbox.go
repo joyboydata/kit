@@ -71,7 +71,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	v2 "github.com/joyboydata/kit/hxkit/v2"
+	"github.com/joyboydata/kit/hxecho/rest"
 )
 
 // Dirs are the throwaway buckets for one run.
@@ -86,7 +86,7 @@ type Dirs struct {
 // e.Any routes, Host-dispatched subdomains, or methods Resources cannot
 // declare. Nil means the pure flow.
 type Mount struct {
-	App v2.App
+	App rest.App
 	// Host is the app-facing host synthesized for fires that omit one
 	// (e.g. "app.<rootDomain>"). The app overrides the default by
 	// setting it; an explicit per-fire host always wins.
