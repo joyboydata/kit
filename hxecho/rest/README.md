@@ -86,6 +86,95 @@ both navigations. Dialogs and drawers go one step further with
 `EmbedOnly` — fragment-only by declaration, direct visits 404 — so a
 URL that only makes sense inside a page can never render as one.
 
+## Client setup (HTMX)
+
+The server shapes assume this client: htmx plus the SSE extension,
+loaded once in the shell head:
+
+```html
+<script src="https://unpkg.com/htmx.org@2.0.8/dist/htmx.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htmx-ext-sse@2.2.4"></script>
+```
+
+Two rules cover every interaction below:
+
+- **2xx swaps; anything else fires `htmx:responseError`.** htmx only
+  swaps successful responses into the DOM. The error shapes never
+  swap by themselves — the shell listens for them (toast, re-enable
+  locked forms) instead of leaving the page stuck.
+- **`HX-Redirect` and `HX-Trigger` are automatic.** htmx navigates on
+  `HX-Redirect` and fires `HX-Trigger` payloads as client events
+  with no extra code — the shell just needs a listener that turns
+  the toast event into a visible toast.
+
+```html
+<body>
+  <div id="toast-container"></div>
+  <script>
+    document.body.addEventListener('htmx:responseError', function (evt) {
+      showToast('Something failed. Try again.', 'error');
+      evt.detail.elt.closest('form')?.querySelectorAll('textarea,button')
+        .forEach(function (el) { el.disabled = false; });
+    });
+  </script>
+</body>
+```
+
+### Fragments: point and swap
+
+```html
+<a href="/store/abc/landing"
+   hx-get="/store/abc/landing"
+   hx-target="#main"
+   hx-push-url="true">Landing Pages</a>
+```
+
+`hx-get` fetches the fragment, `hx-target` names the element it
+replaces (`innerHTML` by default; `hx-swap="outerHTML"` replaces
+the element itself, `"delete"` removes it on a `Hold`).
+`hx-push-url` keeps the address bar honest, so refresh and back
+button land on the full page. Without it the URL goes stale while
+the content moves on.
+
+### Mutations: post a form, get back a command
+
+```html
+<form hx-post="/apps/123/publish" hx-target="#app-status">
+  <button>Publish</button>
+</form>
+```
+
+The handler returns `SwapWith` (fragment swaps into `#app-status`),
+`RedirectTo` (htmx navigates via `HX-Redirect`), or `Hold` (empty
+response — nothing swaps, which is the point: for deletes pair it
+with `hx-swap="delete"` so the row removes itself). The POST
+carries no redirect logic; the command decides per client kind.
+
+### Streams: connect once, name the regions
+
+```html
+<nav hx-ext="sse" sse-connect="/status/stream">
+  <span id="nav-status" sse-swap="status"></span>
+  <ul id="nav-build-list" sse-swap="build-list"></ul>
+</nav>
+```
+
+`sse-connect` opens one stream; each `sse-swap` names the region it
+receives. The value must equal the server `Event.Name` — that string
+is the entire contract binding a pushed frame to its element. One
+stream feeds many regions; `Replay` paints them all on connect, then
+only changed frames travel.
+
+### Errors: listen, don't swap
+
+A `402` navigates to login on its own (`HX-Redirect`, with `?next=`
+so the composer can re-enable after login). A `5xx` arrives with an
+`HX-Trigger` toast payload and an empty body — the shell's toast
+listener shows it; there is nothing to swap. A `4xx` fires
+`htmx:responseError` with the alert fragment as the response body:
+handle it in the listener (toast, unlock the form) rather than
+expecting a swap.
+
 ## The Handler contract
 
 One signature — `func(c *echo.Context) (templ.Component, error)` —
