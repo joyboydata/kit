@@ -44,6 +44,43 @@ Open owns the handle lifetime: it opens once and closes once on
 captures stay stable. Reseed hermeticity comes from wiping the buckets
 plus `External.Reset`, not from reopening.
 
+## Dynamic construction
+
+When handlers and seeds must share store instances that live in the
+throwaway dirs, the mount can't be a fixed value — it has to be
+derived from opened state:
+
+```go
+env, err := sandbox.Start(sandbox.Config{
+    Source: sandbox.Dynamic{
+        Open: func(d sandbox.Dirs) (io.Closer, error) {
+            return openStores(d.Data) // e.g. bbolt at d.Data/app.db
+        },
+        Build: func(d sandbox.Dirs, h io.Closer) (sandbox.Built, error) {
+            st := h.(*stores)
+            return sandbox.Built{
+                Mount: sandbox.Mount{
+                    App: rest.App{Resources: []rest.Resource{notesResource(st)}},
+                },
+                Seeds: map[string]func(ctx context.Context) error{
+                    // seeds mutate the SAME stores the handlers read —
+                    // no reopen, no second instance to drift apart
+                    "full":  func(ctx context.Context) error { return st.seedFull(ctx) },
+                    "empty": func(ctx context.Context) error { return st.reset() },
+                },
+                Describe: func() any {
+                    return map[string]int{"notes": st.count()}
+                },
+            }, nil
+        },
+    },
+    Default: "full",
+})
+```
+
+Rule of thumb: mount fully known up front → `Static`; handlers and
+seeds must close over the same live stores → `Dynamic`.
+
 ## One port, one shape
 
 The app, the state resource, and the world resource share a single
