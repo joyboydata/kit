@@ -1,8 +1,12 @@
 # sandbox
 
-Boots your real app, inside your test, on a throwaway port with
-throwaway data — so end-to-end tests exercise the actual server
-instead of mocks of it.
+sandbox runs an isolated, controllable server for exactly one
+`rest.App`: your real app booted in-process on a throwaway port with
+throwaway data, so end-to-end tests exercise the actual `rest.App`
+in isolation instead of mocks of it. State is programmable — named
+seeds set it up, the control plane switches it mid-run — letting each
+test put the app in the exact state it needs, drive the real stack,
+and assert on what changed.
 
 One run: **boot** the app in-process on a random localhost port
 (no real database touched, no DNS needed) → **seed** a named starting
