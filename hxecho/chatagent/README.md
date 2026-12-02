@@ -17,6 +17,23 @@ h.Register(e) // mounts widget resource + asset routes
 // <body>{ h.Tag("abc", chatagent.WithTheme("comic")) }</body>
 ```
 
+## Routes
+
+With the default `Path: "/chat/:thread"`, `Register` adds:
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/chat/:thread?view=thread` | thread fragment (`EmbedOnly`: 404s direct visits; the page embeds it via `Tag`) |
+| POST | `/chat/:thread/messages` | composer post; validates `text`, enqueues via `SendInput`, returns `Hold` (empty body — the stream pushes truth) |
+| GET | `/chat/:thread/stream` | SSE live regions (`Replay` on connect, Tick debounce, identical-frame dedup, closes at the run terminal) |
+| GET | `/hxchat/element.js` | widget element script (immutable cache) |
+| GET | `/hxchat/element.css` | widget stylesheet (immutable cache) |
+
+Set `Options.Path` to move the widget resource (params included,
+e.g. `"/apps/:id/revisions/:rid"` — `Tag` must render on a page
+served from that path so the relative refs resolve). Unknown asset
+names 404.
+
 `Register` mounts the widget resource (thread view, messages mutation,
 Replay stream) on a `rest.App` carrying `Options.Layout`, and the
 asset sibling (`element.js`, `element.css`) on a layout-less App
