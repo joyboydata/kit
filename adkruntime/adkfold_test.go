@@ -1,4 +1,4 @@
-package agui
+package adkruntime
 
 // ADK adapter tests: the fold pins are ported from the apliq projection
 // suite (same feed order, same assertions, kit names); the event/terminal
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joyboydata/kit/agui"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )
@@ -204,10 +205,10 @@ func TestADKEventsRoundTrip(t *testing.T) {
 			t.Fatalf("event %+v invalid: %v", e, err)
 		}
 	}
-	l := NewLog("th-1")
+	l := agui.NewLog("th-1")
 	// Folded hops keep their ADK invocation as RunID (rows: one run per
 	// hop); the caller opens that run before appending the triads.
-	if _, err := l.Append(Event{Type: EventRunStarted, ThreadID: "th-1", RunID: "inv-9"}); err != nil {
+	if _, err := l.Append(agui.Event{Type: agui.EventRunStarted, ThreadID: "th-1", RunID: "inv-9"}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	for _, e := range events {

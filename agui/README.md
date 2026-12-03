@@ -11,7 +11,7 @@ runners, stores, and widgets.
 |---|---|---|
 | Protocol | `doc.go`, `event.go`, `input.go` | envelope, event types, run input, value types |
 | Log | `log.go`, `emitter.go`, `stream.go`, `fold.go`, `patch.go` | append with validation, write cursor, stream lifecycle, message fold, state patches |
-| Bridge | `runtime.go`, `adk.go` | contract-only runtime surface, ADK event mapping |
+| Bridge | `runtime.go` | contract-only runtime surface (the ADK mapping lives in `adkruntime`) |
 
 ## Envelope
 
@@ -80,7 +80,7 @@ amends it via RFC 6902 patches (`Log.StateOf` reads it back).
 
 `runtime.go` is the contract-only `Runtime`/`Thread` surface (structs
 with unexported fields, stub methods) — agent stacks implement the
-real one. `adk.go` maps ADK events to agui events and back.
+real one (see `adkruntime`; the ADK→AGUI fold moved there).
 
 `Append` validates everything it stores; anything it accepts is
 already legal. That invariant is what lets widgets, stores, and

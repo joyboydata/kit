@@ -69,7 +69,7 @@ func buildEvents(threadID string, evs []*session.Event) []agui.Event {
 		} else {
 			slice = evs[t.start:]
 		}
-		msgs := agui.FoldADK(slice)
+		msgs := FoldADK(slice)
 		for i := range msgs {
 			msgs[i].RunID = t.runID // turn owns the run, not the invocation
 		}
@@ -77,20 +77,20 @@ func buildEvents(threadID string, evs []*session.Event) []agui.Event {
 		if err := em.StartRun(agui.RunInput{ThreadID: threadID, RunID: t.runID}); err != nil {
 			continue
 		}
-		for _, e := range agui.ADKEvents(threadID, t.runID, msgs) {
+		for _, e := range ADKEvents(threadID, t.runID, msgs) {
 			_, _ = l.Append(e)
 		}
 		if t.end < 0 {
 			continue
 		}
 		if t.outcome == outcomeError {
-			msg, code, _ := agui.ADKRunError(slice)
+			msg, code, _ := ADKRunError(slice)
 			if msg == "" {
 				msg = "agent run failed"
 			}
 			_ = em.FailRunEx(msg, code, nil, nil)
 		} else {
-			end, ok := agui.ADKRunEnd(slice)
+			end, ok := ADKRunEnd(slice)
 			if !ok {
 				end = agui.RunEnd{}
 			}

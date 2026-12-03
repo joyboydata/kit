@@ -1,13 +1,9 @@
-// Package agui maps ADK session events onto the agui read model: the batch
-// content Stream forwards and the corpus verifies. One home for the mapping
-// so the stream and the corpus cannot drift.
+// Fold and render between the ADK session log and the AGUI read model.
 //
-// This file is the standard ADK→AGUI adapter. Agent implementations consume
-// it behind Runtime/Thread: fold a session's events with FoldADK, emit the
-// content triads with ADKEvents, and close the run with ADKRunEnd (success)
-// or ADKRunError (failure). The single-event ProjectADKEvent mirrors the
-// apliq projection entry point it was ported from.
-package agui
+// Fold a session's events with FoldADK, emit the content triads with
+// ADKEvents, and close the run with ADKRunEnd (success) or ADKRunError
+// (failure).
+package adkruntime
 
 import (
 	"encoding/json"
@@ -16,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joyboydata/kit/agui"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 )
@@ -71,7 +68,7 @@ type ADKMessage struct {
 	// joined text for dedupe/compat; pure tool hops carry empty Text.
 	// Thought parts fold to Thought blocks, never to Text.
 	Blocks []ADKBlock
-	// Usage accumulates per hop like the rows side (input/output/total).
+	// agui.Usage accumulates per hop like the rows side (input/output/total).
 	// Terminal enrichment: success/error markers project Model onto the
 	// turn's assistant hops and StopReason onto the marker's run hop.
 	Usage      *ADKUsage
@@ -146,8 +143,8 @@ func FoldADK(evs []*session.Event) []ADKMessage {
 // Emitter.FinishRunEx) or ADKRunError (via Emitter.FailRunEx) instead, so
 // the Emitter keeps single-close ownership. RunID falls back to runID when
 // a message carries none; ThreadID stamps every event.
-func ADKEvents(threadID, runID string, msgs []ADKMessage) []Event {
-	var out []Event
+func ADKEvents(threadID, runID string, msgs []ADKMessage) []agui.Event {
+	var out []agui.Event
 	for _, m := range msgs {
 		rid := m.RunID
 		if rid == "" {
@@ -157,14 +154,14 @@ func ADKEvents(threadID, runID string, msgs []ADKMessage) []Event {
 		if !m.At.IsZero() {
 			ts = m.At.UnixMilli()
 		}
-		stamp := func(e Event) Event {
+		stamp := func(e agui.Event) agui.Event {
 			e.ThreadID, e.RunID, e.Timestamp = threadID, rid, ts
 			return e
 		}
 		switch m.Role {
 		case "activity":
-			out = append(out, stamp(Event{
-				Type: EventActivitySnapshot, MessageID: m.ID,
+			out = append(out, stamp(agui.Event{
+				Type: agui.EventActivitySnapshot, MessageID: m.ID,
 				ActivityType: m.ActivityType, Content: m.Content,
 			}))
 			continue
@@ -175,51 +172,51 @@ func ADKEvents(threadID, runID string, msgs []ADKMessage) []Event {
 		role := m.Role
 		if role == "user" {
 			// User text folds one message per event: single triad.
-			out = append(out, stamp(Event{Type: EventTextMessageStart, MessageID: m.ID, Role: role}))
+			out = append(out, stamp(agui.Event{Type: agui.EventTextMessageStart, MessageID: m.ID, Role: role}))
 			for _, b := range m.Blocks {
 				if b.Text == "" {
 					continue
 				}
-				out = append(out, stamp(Event{Type: EventTextMessageContent, MessageID: m.ID, Delta: b.Text}))
+				out = append(out, stamp(agui.Event{Type: agui.EventTextMessageContent, MessageID: m.ID, Delta: b.Text}))
 			}
-			out = append(out, stamp(Event{Type: EventTextMessageEnd, MessageID: m.ID}))
+			out = append(out, stamp(agui.Event{Type: agui.EventTextMessageEnd, MessageID: m.ID}))
 			continue
 		}
 		// Assistant hop: text triad plus reasoning/tool triads in order.
 		if m.Text != "" {
-			out = append(out, stamp(Event{Type: EventTextMessageStart, MessageID: m.ID, Role: role}))
+			out = append(out, stamp(agui.Event{Type: agui.EventTextMessageStart, MessageID: m.ID, Role: role}))
 			for _, b := range m.Blocks {
 				if b.Text == "" {
 					continue
 				}
-				out = append(out, stamp(Event{Type: EventTextMessageContent, MessageID: m.ID, Delta: b.Text}))
+				out = append(out, stamp(agui.Event{Type: agui.EventTextMessageContent, MessageID: m.ID, Delta: b.Text}))
 			}
-			out = append(out, stamp(Event{Type: EventTextMessageEnd, MessageID: m.ID}))
+			out = append(out, stamp(agui.Event{Type: agui.EventTextMessageEnd, MessageID: m.ID}))
 		}
 		for i, b := range m.Blocks {
 			switch {
 			case b.Thought != "":
 				rid2 := m.ID + "/reasoning-" + strconv.Itoa(i)
-				out = append(out, stamp(Event{Type: EventReasoningStart, MessageID: rid2}))
-				out = append(out, stamp(Event{Type: EventReasoningMessageStart, MessageID: rid2}))
-				out = append(out, stamp(Event{Type: EventReasoningMessageContent, MessageID: rid2, Delta: b.Thought}))
-				out = append(out, stamp(Event{Type: EventReasoningMessageEnd, MessageID: rid2}))
-				out = append(out, stamp(Event{Type: EventReasoningEnd, MessageID: rid2}))
+				out = append(out, stamp(agui.Event{Type: agui.EventReasoningStart, MessageID: rid2}))
+				out = append(out, stamp(agui.Event{Type: agui.EventReasoningMessageStart, MessageID: rid2}))
+				out = append(out, stamp(agui.Event{Type: agui.EventReasoningMessageContent, MessageID: rid2, Delta: b.Thought}))
+				out = append(out, stamp(agui.Event{Type: agui.EventReasoningMessageEnd, MessageID: rid2}))
+				out = append(out, stamp(agui.Event{Type: agui.EventReasoningEnd, MessageID: rid2}))
 			case b.Call != nil:
 				c := b.Call
-				out = append(out, stamp(Event{
-					Type: EventToolCallStart, MessageID: m.ID,
+				out = append(out, stamp(agui.Event{
+					Type: agui.EventToolCallStart, MessageID: m.ID,
 					ToolCallID: c.ID, Delta: c.Name, ToolCallName: c.Name,
 				}))
 				if len(c.Arguments) > 0 {
 					if raw, err := json.Marshal(c.Arguments); err == nil {
-						out = append(out, stamp(Event{Type: EventToolCallArgs, ToolCallID: c.ID, Delta: string(raw)}))
+						out = append(out, stamp(agui.Event{Type: agui.EventToolCallArgs, ToolCallID: c.ID, Delta: string(raw)}))
 					}
 				}
-				out = append(out, stamp(Event{Type: EventToolCallEnd, ToolCallID: c.ID}))
+				out = append(out, stamp(agui.Event{Type: agui.EventToolCallEnd, ToolCallID: c.ID}))
 				if c.Result != "" {
-					out = append(out, stamp(Event{
-						Type: EventToolCallResult, MessageID: m.ID,
+					out = append(out, stamp(agui.Event{
+						Type: agui.EventToolCallResult, MessageID: m.ID,
 						ToolCallID: c.ID, Result: c.Result,
 					}))
 				}
@@ -233,9 +230,9 @@ func ADKEvents(threadID, runID string, msgs []ADKMessage) []Event {
 // usage sums the folded hops, model inherits the earliest marker carrying
 // one. ok=false when no success marker closes the run (error markers and
 // marker-less runs are not success).
-func ADKRunEnd(evs []*session.Event) (end RunEnd, ok bool) {
+func ADKRunEnd(evs []*session.Event) (end agui.RunEnd, ok bool) {
 	msgs := FoldADK(evs)
-	var total Usage
+	var total agui.Usage
 	var hasUse bool
 	var model string
 	for _, m := range msgs {
@@ -257,7 +254,7 @@ func ADKRunEnd(evs []*session.Event) (end RunEnd, ok bool) {
 			continue
 		}
 		if m, good := parseADKMarker(ev); good && m.outcome == TerminalSuccess {
-			end = RunEnd{Model: model}
+			end = agui.RunEnd{Model: model}
 			if hasUse {
 				u := total
 				end.Usage = &u
@@ -265,7 +262,7 @@ func ADKRunEnd(evs []*session.Event) (end RunEnd, ok bool) {
 			return end, true
 		}
 	}
-	return RunEnd{}, false
+	return agui.RunEnd{}, false
 }
 
 // ADKRunError folds the terminal failure for Emitter.FailRunEx: an error
