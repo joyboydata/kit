@@ -1,45 +1,92 @@
 # agui
 
-Frozen, stdlib-only chat protocol core: one JSON object per event,
-an append-only per-thread log, and a fold that derives what to show.
-No transport, no framework — the shared language between agent
-runners, stores, and widgets.
+`agui` is the shared language between agent runners, stores, and widgets
+in server-rendered Go apps: plain types plus an in-process event log that
+validates what goes in and derives what to show. No transport, no
+framework, no agent runtime — just the protocol core every piece speaks.
 
-## Shape
+The runner appends events to a `Log`, the handler folds the log to
+`[]Message` and renders it, the stream replays the same log. ADK mapping
+lives in `adkruntime`; persistence lives in the store.
 
-| Layer | Files | What |
+Follows the [AG-UI 1.0 spec](https://docs.ag-ui.com/spec/1.0/index.md) for the event model and patterns:
+[envelope + identifiers](https://docs.ag-ui.com/spec/1.0/basic/index.md),
+[run input](https://docs.ag-ui.com/spec/1.0/basic/run-input.md),
+[streaming / snapshot-delta / interrupt-resume](https://docs.ag-ui.com/spec/1.0/basic/patterns/index.md),
+[8 event families](https://docs.ag-ui.com/spec/1.0/events/index.md).
+It differs in one deliberate way: the spec transfers events across the
+wire; this library does not implement wire transfer — events stay
+in-process, and only rendered UI leaves the server.
+
+## Events and concepts
+
+8 families, 31 types. Each links to its spec page:
+
+| Family | Events | Spec |
 |---|---|---|
-| Protocol | `doc.go`, `event.go`, `input.go` | envelope, event types, run input, value types |
-| Log | `log.go`, `emitter.go`, `stream.go`, `fold.go`, `patch.go` | append with validation, write cursor, stream lifecycle, message fold, state patches |
-| Bridge | `runtime.go` | contract-only runtime surface (the ADK mapping lives in `adkruntime`) |
+| Runs and steps | `RUN_STARTED` `RUN_FINISHED` `RUN_ERROR` `STEP_STARTED` `STEP_FINISHED` | [lifecycle](https://docs.ag-ui.com/spec/1.0/events/lifecycle.md) |
+| Text | `TEXT_MESSAGE_START` `CONTENT` `END` `CHUNK` | [text](https://docs.ag-ui.com/spec/1.0/events/text-messages.md) |
+| Tools | `TOOL_CALL_START` `ARGS` `END` `CHUNK` `RESULT` | [tools](https://docs.ag-ui.com/spec/1.0/events/tool-calls.md) |
+| Reasoning | `REASONING_START` `END` `MESSAGE_START` `CONTENT` `END` `CHUNK` `ENCRYPTED_VALUE` | [reasoning](https://docs.ag-ui.com/spec/1.0/events/reasoning.md) |
+| State | `STATE_SNAPSHOT` `STATE_DELTA` `MESSAGES_SNAPSHOT` | [state](https://docs.ag-ui.com/spec/1.0/events/state.md) |
+| Activity | `ACTIVITY_SNAPSHOT` `ACTIVITY_DELTA` | [activity](https://docs.ag-ui.com/spec/1.0/events/activity.md) |
+| Subagents | `SUBAGENT_STARTED` `FINISHED` `ERROR` | [subagents](https://docs.ag-ui.com/spec/1.0/events/subagents.md) |
+| Passthrough | `RAW` `CUSTOM` | [passthrough](https://docs.ag-ui.com/spec/1.0/events/passthrough.md) |
 
-## Envelope
+Concepts: [run input](https://docs.ag-ui.com/spec/1.0/basic/run-input.md) (one message opens a run),
+[interrupts + resume](https://docs.ag-ui.com/spec/1.0/basic/patterns/interrupt-resume.md) (a run ends asking, the next answers),
+[snapshot-delta](https://docs.ag-ui.com/spec/1.0/basic/patterns/snapshots.md) (replace wholesale, amend by patch),
+[frontend tools](https://docs.ag-ui.com/spec/1.0/events/tool-calls.md) (the app executes, the agent proposes).
 
-One JSON object per event, camelCase keys, absent-means-absent
-(every field except `type` carries `omitempty`). `Encode`/`Decode`
-are total: unknown event types decode fine, so old binaries keep
-reading new streams.
+## Order, lifecycle, hierarchy
 
-Every event carries `threadId` (the stable conversation), `runId`
-(one ephemeral execution; hop-runs chain via `parentRunId`), and a
-server-assigned `seq` (1-based, contiguous per log). Deltas ride
-`delta`; tool results ride `result`; terminal usage rides `usage` on
-`RUN_FINISHED`; failures ride `message`/`code` on `RUN_ERROR`.
+A stream carries one or more runs. It MUST begin with `RUN_STARTED` (or
+`RUN_ERROR` when the run fails before opening) — anything else first is a
+protocol violation. A run closes with exactly one terminal:
+`RUN_FINISHED` (success / interrupt / cancelled) or `RUN_ERROR`. The next
+run opens with a fresh `RUN_STARTED`; terminals never reopen. Full rules:
+[lifecycle](https://docs.ag-ui.com/spec/1.0/events/lifecycle.md).
 
-Identifiers name things, never mint them: `threadId` the
-conversation, `runId` one execution, `messageId` one message slot,
-`toolCallId` one tool invocation, `stepName` one step. The `Emitter`
-mints nothing — callers supply all IDs, so retries reuse them and
-`Append` dedupes exact duplicates.
+```
+RUN_STARTED → (steps | messages | tools | reasoning | state | activity | subagents)* → RUN_FINISHED | RUN_ERROR
+```
 
-## Triad discipline
+Inside a run, streaming families open, extend, and close in order — one
+`START` opens an item, `CONTENT`/`ARGS` deltas extend it, one `END` closes
+it (`CHUNK` compresses the three). Content before `START`, after `END`,
+or outside an open run is rejected; a second terminal for one run is
+rejected; `Append` dedupes exact duplicates so retries are safe.
 
-Every streaming family is `START → (CONTENT|CHUNK)* → END`. Content
-before `START`, after `END`, or outside an open run is rejected;
-`FINISH`/`ERROR` close exactly the run they name, and a second
-terminal for the same run is rejected.
+Hierarchy: a run owns steps and messages; a message owns its tool calls
+(`TOOL_CALL_START.parentMessageId` + `toolCallId` tie args, end, and
+result together); reasoning and activity hang off the message sequence;
+subagent work carries `subagentRunId` per invocation, nested via
+`parentSubagentRunId`, interleaved freely. A run MUST NOT finish with an
+open message, call, step, or invocation — close inner items before the
+terminal. `RUN_ERROR` abandons everything still open. `TOOL_CALL_RESULT`
+is standalone: it answers a call without reopening it.
+
+```
+thread
+└── run  (RUN_STARTED … RUN_FINISHED | RUN_ERROR)
+    ├── step  (STEP_STARTED … STEP_FINISHED)
+    ├── message  (TEXT_MESSAGE_START … CONTENT* … END)
+    │   └── tool call  (TOOL_CALL_START … ARGS* … END)
+    │       └── result  (TOOL_CALL_RESULT, standalone)
+    ├── reasoning  (REASONING_START … MESSAGE* … END)
+    ├── activity  (ACTIVITY_SNAPSHOT … DELTA*)
+    ├── state  (STATE_SNAPSHOT | STATE_DELTA, MESSAGES_SNAPSHOT)
+    └── subagent invocation  (SUBAGENT_STARTED … FINISHED | ERROR)
+        └── own messages / tools / steps (same shapes, tagged subagentRunId)
+```
+
+## How to use
+
+One `Log` per thread. The runner writes through an `Emitter`, the page
+folds for first paint, the stream replays for live updates:
 
 ```go
+// Write: runner side. Emitter is the only way in; callers mint all IDs.
 l := agui.NewLog("thread-1")
 em := agui.NewEmitter(l)
 _ = em.StartRun(agui.RunInput{ThreadID: "thread-1", RunID: "run-1"})
@@ -47,41 +94,10 @@ _ = em.StartText("m-1", "assistant")
 _ = em.WriteText("m-1", "Hello")
 _ = em.EndText("m-1")
 _ = em.FinishRun(&agui.Usage{Input: 3, Output: 5, Total: 8}, "model-x")
+
+// Read: handler side. Fold derives what to render.
 msgs := l.Fold() // [{ID:m-1 Role:assistant Text:Hello}]
+
+// Replay: stream side. Same log, snapshot first, then live events.
+for _, e := range l.List() { send(e) } // then subscribe for appends
 ```
-
-`Append` holds this frozen core; `AppendStream` adds the spec-1.0
-stream lifecycle (fail-before-begin, late `RUN_ERROR`) without
-touching it.
-
-## The write cursor
-
-`Emitter` (and `SubEmitter`, scoped to one subagent invocation) is the
-only way events enter a log: runs (start/finish/fail/interrupt/
-cancel), text turns, tool calls (start/args/end/result), reasoning
-blocks, activity snapshots, state snapshot/patch, subagent frames —
-plus `EmitRaw`/`EmitCustom` escape hatches. A returned error becomes
-a terminal `FailRun` when the runner leaves the run open, so every run
-ends terminal.
-
-## Fold
-
-`Fold` derives the user-visible messages from the event log: text
-deltas concatenate into `Message.Text`; tool calls attach to the
-parent `messageId`; reasoning folds into `Role: "reasoning"` messages;
-activity snapshots fold into `Role: "activity"` messages amended by
-deltas; `MESSAGES_SNAPSHOT` reconciles the list by ID. `RUN`/`STEP`/
-`STATE`/`SUBAGENT`/`RAW`/`CUSTOM` frames and unknown types are
-ignored — the fold is outcome-agnostic and total. State lives beside
-the fold: `STATE_SNAPSHOT` replaces it wholesale, `STATE_DELTA`
-amends it via RFC 6902 patches (`Log.StateOf` reads it back).
-
-## Bridge
-
-`runtime.go` is the contract-only `Runtime`/`Thread` surface (structs
-with unexported fields, stub methods) — agent stacks implement the
-real one (see `adkruntime`; the ADK→AGUI fold moved there).
-
-`Append` validates everything it stores; anything it accepts is
-already legal. That invariant is what lets widgets, stores, and
-runners each hold a different piece without ever disagreeing.
