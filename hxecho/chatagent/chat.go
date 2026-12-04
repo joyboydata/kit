@@ -5,35 +5,17 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
 
+	"github.com/joyboydata/kit/adkruntime"
 	"github.com/joyboydata/kit/agui"
 	"github.com/joyboydata/kit/hxecho/rest"
+	"github.com/joyboydata/kit/scope"
 )
-
-// Agui is the agent server app behind the widget. The widget only
-// talks agui: SendInput enqueues a run, Transcript returns the entire
-// chat, Stream yields live events (snapshot first, then realtime). The
-// backend owns persistence, execution, and fan-out; the widget owns
-// HTTP, folding, and frames.
-type Agui interface {
-	// SendInput enqueues one run for async execution. The backend owns
-	// the run lifecycle from here: opening the run, appending the
-	// user turn, executing, and closing terminal.
-	SendInput(ctx context.Context, in agui.RunInput) error
-	// Transcript returns the thread's entire event log, oldest first.
-	// The widget folds it for thread views and replays.
-	Transcript(threadID string) []agui.Event
-	// Stream yields the thread's events — the current log first, then
-	// realtime updates — until ctx ends or the backend closes the
-	// channel at the run terminal.
-	Stream(ctx context.Context, threadID string) (<-chan agui.Event, error)
-}
 
 // RunState is the folded lifecycle of a thread: the latest run is open
 // ("running"), the latest terminal was a failure ("error", RunID names
@@ -79,20 +61,33 @@ type Options struct {
 	RenderComposer func(m Mount, locked bool) templ.Component
 	RenderStatus   func(m Mount, s RunState) templ.Component
 	RenderError    func(m Mount, err error, runID string) templ.Component
+	// UserID resolves the acting user for a request: the thread scope
+	// roots at this user. The app owns identity (auth cookie, JWT, dev
+	// stub); the widget only reads it.
+	UserID func(c *echo.Context) string
 }
 
-// Chat is one widget instance: one Agui, one Options.
+// Chat is one widget instance: one runtime, one agent, one Options.
 type Chat struct {
-	backend Agui
-	opts    Options
+	rt    *adkruntime.Runtime
+	agent string
+	opts  Options
 }
 
-// New binds the backend. It panics on a nil backend: a widget without
-// an agent server app is a wiring bug, not a runtime one. An empty
-// Path defaults to "/chat/:thread".
-func New(backend Agui, opts Options) *Chat {
-	if backend == nil {
-		panic("chatagent: New requires a non-nil Agui")
+// New binds a durable adkruntime backend serving one agent. All threads
+// mount under that agent; per-request users come from Options.UserID.
+// It panics on a nil runtime, empty agent, or missing UserID: thread
+// scope cannot be built without all three. An empty Path defaults to
+// "/chat/:thread".
+func New(rt *adkruntime.Runtime, agent string, opts Options) *Chat {
+	if rt == nil {
+		panic("chatagent: New requires a non-nil adkruntime")
+	}
+	if agent == "" {
+		panic("chatagent: New requires an agent name")
+	}
+	if opts.UserID == nil {
+		panic("chatagent: New requires Options.UserID")
 	}
 	if opts.Path == "" {
 		opts.Path = "/chat/:thread"
@@ -112,7 +107,50 @@ func New(backend Agui, opts Options) *Chat {
 	if opts.RenderError == nil {
 		opts.RenderError = DefaultErrorView
 	}
-	return &Chat{backend: backend, opts: opts}
+	return &Chat{rt: rt, agent: agent, opts: opts}
+}
+
+// rtScope builds the thread scope for a request: user from Options.UserID,
+// agent fixed at construction, app from the runtime, session from the URL.
+func (c *Chat) rtScope(ctx *echo.Context, threadID string) scope.Scope {
+	return scope.ForUser(c.opts.UserID(ctx)).
+		Enter(scope.KeyApp, c.rt.AppName()).
+		Enter(scope.KeyAgent, c.agent).
+		Enter(scope.KeySession, threadID)
+}
+
+// rtThread resolves the request thread, creating it on first touch:
+// unknown threads read empty-idle until their first SendInput.
+func (c *Chat) rtThread(ctx *echo.Context, threadID string) (adkruntime.Thread, error) {
+	sc := c.rtScope(ctx, threadID)
+	if th, err := c.rt.OpenThread(ctx.Request().Context(), sc); err == nil {
+		return th, nil
+	}
+	return c.rt.CreateThreadWithID(ctx.Request().Context(), sc)
+}
+
+// rtSnapshot folds one status read: lock from Generating, error from the
+// latest terminal marker. Unknown threads read zero (idle, empty).
+func (c *Chat) rtSnapshot(ctx *echo.Context, th adkruntime.Thread) (locked bool, st RunState, rerr *runFailure) {
+	snap, err := th.Snapshot(ctx.Request().Context())
+	if err != nil {
+		return false, RunState{Phase: PhaseIdle}, nil
+	}
+	if snap.Generating {
+		runID := ""
+		if live, lerr := th.ActiveRuns(ctx.Request().Context()); lerr == nil && len(live) > 0 {
+			runID = live[0].RunID
+		}
+		return true, RunState{Phase: PhaseRunning, RunID: runID}, nil
+	}
+	if snap.Latest == "error" {
+		msg := snap.LastError
+		if msg == "" {
+			msg = "the run failed"
+		}
+		return false, RunState{Phase: PhaseError}, &runFailure{err: errors.New(msg), runID: snap.LastRunID}
+	}
+	return false, RunState{Phase: PhaseIdle}, nil
 }
 
 // Register mounts the widget as one hxecho application: the widget
@@ -190,7 +228,7 @@ func (c *Chat) threadID(ctx *echo.Context) string {
 // prefix resolves the region prefix: the connection's ?prefix= (the
 // element reports the prefix attribute Tag rendered, so each mount's
 // frames match its own markup), else the option, else the sanitized
-// thread ID — the same default Tag applies.
+// thread ID (the same default Tag applies).
 func (c *Chat) prefix(ctx *echo.Context, threadID string) string {
 	if v := ctx.QueryParam("prefix"); v != "" {
 		return v
@@ -233,15 +271,39 @@ func newID(prefix string) string {
 	return prefix + hex.EncodeToString(b[:])
 }
 
+// threadView folds one full thread render for a request: transcript plus
+// lock, status, and error. Failures degrade to idle-empty; the stream
+// repairs on connect.
+func (c *Chat) threadView(ctx *echo.Context, m Mount) templ.Component {
+	idle := c.renderThread(m, nil, false, RunState{Phase: PhaseIdle}, nil)
+	th, err := c.rtThread(ctx, m.ThreadID)
+	if err != nil {
+		return idle
+	}
+	msgs, merr := th.Transcript(ctx.Request().Context())
+	if merr != nil {
+		return idle
+	}
+	locked, st, rerr := c.rtSnapshot(ctx, th)
+	return c.renderThread(m, msgs, locked, st, rerr)
+}
+
 // serveThread renders the ?view=thread fragment: the four regions with
 // the lock derived from the current log. EmbedOnly keeps direct visits
 // a 404; the page embeds this HTML inside Tag instead.
 func (c *Chat) serveThread(ctx *echo.Context) (templ.Component, error) {
 	threadID := c.threadID(ctx)
 	m := c.mountFor(ctx, threadID)
-	events := c.backend.Transcript(threadID)
-	locked, st, rerr := foldRun(events)
-	return c.renderThread(m, agui.Fold(events), locked, st, rerr), nil
+	th, err := c.rtThread(ctx, threadID)
+	if err != nil {
+		return nil, rest.E(500, "could not open thread")
+	}
+	msgs, merr := th.Transcript(ctx.Request().Context())
+	if merr != nil {
+		return nil, rest.E(500, "could not read thread")
+	}
+	locked, st, rerr := c.rtSnapshot(ctx, th)
+	return c.renderThread(m, msgs, locked, st, rerr), nil
 }
 
 // serveMessages appends the user turn, opens the run synchronously so
@@ -255,7 +317,7 @@ func (c *Chat) serveMessages(ctx *echo.Context) (templ.Component, error) {
 	}
 
 	// The backend owns the run from here: opening, executing, closing
-	// terminal. The POST carries none of it — the stream pushes truth.
+	// terminal. The POST carries none of it; the stream pushes truth.
 	// ctx is detached: the run outlives the request.
 	in := agui.RunInput{
 		ThreadID:    threadID,
@@ -263,7 +325,14 @@ func (c *Chat) serveMessages(ctx *echo.Context) (templ.Component, error) {
 		ParentRunID: ctx.FormValue("parent_run"),
 		Message:     agui.Message{ID: newID("m"), Role: "user", Text: text},
 	}
-	if err := c.backend.SendInput(context.WithoutCancel(ctx.Request().Context()), in); err != nil {
+	th, err := c.rtThread(ctx, threadID)
+	if err != nil {
+		return nil, rest.E(500, "could not open thread")
+	}
+	if _, err := th.SendInput(context.WithoutCancel(ctx.Request().Context()), in); err != nil {
+		if errors.Is(err, adkruntime.ErrBusy) {
+			return rest.Hold(), nil // run already open; stream shows it
+		}
 		return nil, rest.E(500, "could not enqueue run")
 	}
 	return rest.Hold(), nil
@@ -275,26 +344,26 @@ func (c *Chat) serveMessages(ctx *echo.Context) (templ.Component, error) {
 func (c *Chat) watch(ctx *echo.Context) (<-chan struct{}, func()) {
 	wake := make(chan struct{}, 1)
 	streamCtx, cancel := context.WithCancel(ctx.Request().Context())
-	go func() {
-		ch, err := c.backend.Stream(streamCtx, c.threadID(ctx))
-		if err != nil {
-			return
-		}
-		for {
-			select {
-			case <-streamCtx.Done():
-				return
-			case _, ok := <-ch:
-				if !ok {
-					return
-				}
+	if th, err := c.rtThread(ctx, c.threadID(ctx)); err == nil {
+		go func() {
+			ch, stop := th.Subscribe(streamCtx, 0)
+			defer stop()
+			for {
 				select {
-				case wake <- struct{}{}:
-				default:
+				case <-streamCtx.Done():
+					return
+				case _, ok := <-ch:
+					if !ok {
+						return
+					}
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 	return wake, cancel
 }
 
@@ -305,9 +374,16 @@ func (c *Chat) resolve(ctx *echo.Context) []rest.Fired {
 	threadID := c.threadID(ctx)
 	m := c.mountFor(ctx, threadID)
 	ns := frameNS(m.Prefix, ctx.QueryParam("hxchatns"))
-	events := c.backend.Transcript(threadID)
-	msgs := agui.Fold(events)
-	locked, st, rerr := foldRun(events)
+	var msgs []agui.Message
+	var locked bool
+	st := RunState{Phase: PhaseIdle}
+	var rerr *runFailure
+	if th, err := c.rtThread(ctx, threadID); err == nil {
+		if m, merr := th.Transcript(ctx.Request().Context()); merr == nil {
+			msgs = m
+		}
+		locked, st, rerr = c.rtSnapshot(ctx, th)
+	}
 	var errComp templ.Component
 	if st.Phase == PhaseError && rerr != nil {
 		errComp = c.opts.RenderError(m, rerr.err, rerr.runID)
@@ -329,53 +405,21 @@ func (c *Chat) resolve(ctx *echo.Context) []rest.Fired {
 // close with an unlocked composer as rest, with a locked one as a
 // drop to redial.
 func (c *Chat) terminal(ctx *echo.Context) (string, bool) {
-	events := c.backend.Transcript(c.threadID(ctx))
-	if len(events) == 0 {
+	th, err := c.rtThread(ctx, c.threadID(ctx))
+	if err != nil {
 		return "", false
 	}
-	last := events[len(events)-1].Type
-	return "", last == agui.EventRunFinished || last == agui.EventRunError
+	snap, err := th.Snapshot(ctx.Request().Context())
+	if err != nil {
+		return "", false
+	}
+	return "", snap.Runs > 0 && !snap.Generating
 }
 
 // runFailure carries a RUN_ERROR terminal for the error region.
 type runFailure struct {
 	err   error
 	runID string
-}
-
-// foldRun derives the lock, status, and error from the event log: any
-// run without a terminal keeps the composer locked; otherwise the
-// latest terminal decides idle vs error.
-func foldRun(events []agui.Event) (locked bool, st RunState, rerr *runFailure) {
-	open := map[string]bool{}
-	var lastType agui.EventType
-	var last agui.Event
-	for _, e := range events {
-		switch e.Type {
-		case agui.EventRunStarted:
-			open[e.RunID] = true
-		case agui.EventRunFinished, agui.EventRunError:
-			delete(open, e.RunID)
-			lastType, last = e.Type, e
-		}
-	}
-	if len(open) > 0 {
-		for id := range open {
-			return true, RunState{Phase: PhaseRunning, RunID: id}, nil
-		}
-	}
-	if lastType == agui.EventRunError {
-		msg := last.Message
-		if msg == "" {
-			msg = "the run failed"
-		}
-		if last.Code != "" {
-			msg = fmt.Sprintf("%s (%s)", msg, last.Code)
-		}
-		return false, RunState{Phase: PhaseError, RunID: last.RunID},
-			&runFailure{err: errors.New(msg), runID: last.RunID}
-	}
-	return false, RunState{Phase: PhaseIdle}, nil
 }
 
 // frameNS prefixes region names per connection. An empty ns (plain

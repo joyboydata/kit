@@ -1,5 +1,5 @@
 // Package demo builds the chatagent sandbox mount: one page route over the
-// widget resource (single + double mount), a scripted runner (fail /
+// widget resource (single + double mount), a scripted agent (fail /
 // slow / echo by message text), and reseedable seeds. The serve binary
 // and the sandbox test share it so the browser rows and the Go gate
 // can never drift apart.
@@ -7,300 +7,215 @@ package demo
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"io"
+	"iter"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
+	"github.com/joyboydata/kit/adkruntime"
 	"github.com/joyboydata/kit/agui"
 	"github.com/joyboydata/kit/hxecho/chatagent"
 	"github.com/joyboydata/kit/hxecho/rest"
 	sandbox "github.com/joyboydata/kit/sandbox"
+	"github.com/joyboydata/kit/scope"
 )
 
-// MemStore is an in-memory Store with Reset for reseed.
-type MemStore struct {
-	mu     sync.Mutex
-	events map[string][]agui.Event
-	subs   map[string]map[chan struct{}]struct{}
-}
+const (
+	// DemoUser is the single stamped user behind the demo mount. The
+	// widget resolves it per request via Options.UserID; seeds build
+	// the same scope so setup and serving read the same thread.
+	DemoUser = "demo"
+	// DemoAgent is the scripted agent mounted in the demo runtime.
+	DemoAgent = "script"
+)
 
-// NewMemStore returns an empty MemStore.
-func NewMemStore() *MemStore {
-	return &MemStore{events: map[string][]agui.Event{}, subs: map[string]map[chan struct{}]struct{}{}}
-}
-
-// Reset wipes all threads. The Chat keeps the pointer, so seeds reset
-// without rebuilding the mount.
-func (s *MemStore) Reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events = map[string][]agui.Event{}
-}
-
-// Append stores the event and signals subscribers non-blockingly.
-func (s *MemStore) Append(threadID string, e agui.Event) (agui.Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e.ThreadID = threadID
-	e.Seq = int64(len(s.events[threadID])) + 1
-	s.events[threadID] = append(s.events[threadID], e)
-	for ch := range s.subs[threadID] {
-		select {
-		case ch <- struct{}{}:
-		default:
+// scriptRun answers from the invocation's user text: "fail" fails the
+// run, "slow ..." streams three chunks over ~1s, anything else echoes
+// fast. Behavior by composer text is the demo's whole contract (see
+// example/cases.yaml), so the script keeps it verbatim.
+func scriptRun(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+	text := promptText(ictx.UserContent())
+	return func(yield func(*session.Event, error) bool) {
+		if text == "fail" || strings.HasPrefix(text, "fail ") {
+			yield(nil, errors.New("model blew up"))
+			return
 		}
-	}
-	return e, nil
-}
-
-// List returns the thread log in Seq order.
-func (s *MemStore) List(threadID string) []agui.Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]agui.Event(nil), s.events[threadID]...)
-}
-
-// Subscribe returns a channel signaled on every Append.
-func (s *MemStore) Subscribe(threadID string) (<-chan struct{}, func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ch := make(chan struct{}, 8)
-	if s.subs[threadID] == nil {
-		s.subs[threadID] = map[chan struct{}]struct{}{}
-	}
-	s.subs[threadID][ch] = struct{}{}
-	return ch, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.subs[threadID], ch)
-	}
-}
-
-// ScriptRunner picks behavior by message text: "fail" fails the run,
-// "slow ..." streams three chunks over ~1s, anything else echoes fast.
-type ScriptRunner struct{}
-
-// Run executes one scripted turn.
-func (ScriptRunner) Run(ctx context.Context, in agui.RunInput, em *agui.Emitter) error {
-	mid := "m-" + in.RunID
-	if in.Message.Text == "fail" || strings.HasPrefix(in.Message.Text, "fail ") {
-		return em.FailRun("model blew up", "E_MODEL")
-	}
-	if err := em.StartText(mid, "assistant"); err != nil {
-		return err
-	}
-	if strings.HasPrefix(in.Message.Text, "slow") {
-		for _, chunk := range []string{"one ", "two ", "three"} {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(300 * time.Millisecond):
-			}
-			if err := em.WriteText(mid, chunk); err != nil {
-				return err
-			}
-		}
-	} else if err := em.WriteText(mid, "echo: "+in.Message.Text); err != nil {
-		return err
-	}
-	if err := em.EndText(mid); err != nil {
-		return err
-	}
-	return em.FinishRun(nil, "stub")
-}
-
-// SeedTurn appends one finished user/assistant turn to the thread.
-func SeedTurn(s *MemStore, thread, user, assistant string) {
-	l := agui.NewLog(thread)
-	em := agui.NewEmitter(l)
-	_ = em.StartRun(agui.RunInput{ThreadID: thread, RunID: "r-seed", Message: agui.Message{ID: "m-seed-u", Role: "user", Text: user}})
-	_ = em.StartText("m-seed-u", "user")
-	_ = em.WriteText("m-seed-u", user)
-	_ = em.EndText("m-seed-u")
-	_ = em.StartText("m-seed-a", "assistant")
-	_ = em.WriteText("m-seed-a", assistant)
-	_ = em.EndText("m-seed-a")
-	_ = em.FinishRun(nil, "stub")
-	for _, e := range l.List() {
-		_, _ = s.Append(thread, e)
-	}
-}
-
-// SeedFailed appends history plus a RUN_ERROR terminal.
-func SeedFailed(s *MemStore, thread string) {
-	SeedTurn(s, thread, "hey", "hello back")
-	l := agui.NewLog(thread)
-	em := agui.NewEmitter(l)
-	_ = em.StartRun(agui.RunInput{ThreadID: thread, RunID: "r-bad", Message: agui.Message{ID: "m-bad", Role: "user", Text: "boom"}})
-	_ = em.FailRun("model blew up", "E_MODEL")
-	for _, e := range l.List() {
-		if e.Type == agui.EventRunStarted || e.Type == agui.EventRunError {
-			_, _ = s.Append(thread, e)
-		}
-	}
-}
-
-// Agui serves the widget trio over a MemStore: SendInput opens the
-// run and executes the script async, Transcript reads the log, Stream
-// replays the snapshot first and then live events, closing at the run
-// terminal.
-type Agui struct{ store *MemStore }
-
-// NewAgui wraps the demo store as a chatagent Agui.
-func NewAgui(store *MemStore) *Agui { return &Agui{store: store} }
-
-// SendInput opens the run, appends the user turn, and executes the
-// script async. The POST returns before the run finishes.
-func (b *Agui) SendInput(ctx context.Context, in agui.RunInput) error {
-	runLog := agui.NewLog(in.ThreadID)
-	em := agui.NewEmitter(runLog)
-	if err := em.StartRun(in); err != nil {
-		return err
-	}
-	if err := em.StartText(in.Message.ID, "user"); err != nil {
-		return err
-	}
-	if err := em.WriteText(in.Message.ID, in.Message.Text); err != nil {
-		return err
-	}
-	if err := em.EndText(in.Message.ID); err != nil {
-		return err
-	}
-	sent := b.drain(in.ThreadID, runLog, 0)
-	go b.execute(ctx, in, em, runLog, sent)
-	return nil
-}
-
-// Transcript returns the thread's entire log, oldest first.
-func (b *Agui) Transcript(threadID string) []agui.Event {
-	return b.store.List(threadID)
-}
-
-// Stream yields the snapshot first, then realtime updates, closing at
-// the run terminal. Snapshot and subscribe happen under one lock, so
-// no event falls between them.
-func (b *Agui) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
-	s := b.store
-	s.mu.Lock()
-	ch := make(chan struct{}, 8)
-	if s.subs[threadID] == nil {
-		s.subs[threadID] = map[chan struct{}]struct{}{}
-	}
-	s.subs[threadID][ch] = struct{}{}
-	snap := append([]agui.Event(nil), s.events[threadID]...)
-	s.mu.Unlock()
-
-	unsub := func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.subs[threadID], ch)
-	}
-	out := make(chan agui.Event, len(snap)+16)
-	for _, e := range snap {
-		out <- e
-	}
-	if isTerminal(snap) {
-		close(out)
-		unsub()
-		return out, nil
-	}
-	go func() {
-		defer close(out)
-		defer unsub()
-		sent := len(snap)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ch:
-				s.mu.Lock()
-				evs := s.events[threadID]
-				var fresh []agui.Event
-				if sent < len(evs) {
-					fresh = append([]agui.Event(nil), evs[sent:]...)
-					sent = len(evs)
+		if strings.HasPrefix(text, "slow") {
+			for _, chunk := range []string{"one ", "two ", "three"} {
+				select {
+				case <-ictx.Done():
+					return
+				case <-time.After(300 * time.Millisecond):
 				}
-				term := isTerminal(evs)
-				s.mu.Unlock()
-				for _, e := range fresh {
-					select {
-					case out <- e:
-					case <-ctx.Done():
-						return
-					}
-				}
-				if term {
+				if !yield(textEvent(ictx, "script", chunk), nil) {
 					return
 				}
 			}
-		}
-	}()
-	return out, nil
-}
-
-func isTerminal(evs []agui.Event) bool {
-	if len(evs) == 0 {
-		return false
-	}
-	last := evs[len(evs)-1].Type
-	return last == agui.EventRunFinished || last == agui.EventRunError
-}
-
-func (b *Agui) execute(ctx context.Context, in agui.RunInput, em *agui.Emitter, runLog *agui.Log, sent int) {
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		b.forward(in.ThreadID, runLog, done, sent)
-	}()
-	if err := (ScriptRunner{}).Run(ctx, in, em); err != nil {
-		_ = em.FailRun(err.Error(), "E_RUNNER")
-	}
-	close(done)
-	wg.Wait()
-}
-
-func (b *Agui) drain(threadID string, runLog *agui.Log, sent int) int {
-	evs := runLog.List()
-	if sent > len(evs) {
-		sent = len(evs)
-	}
-	for _, e := range evs[sent:] {
-		_, _ = b.store.Append(threadID, e)
-		sent++
-	}
-	return sent
-}
-
-func (b *Agui) forward(threadID string, runLog *agui.Log, done <-chan struct{}, sent int) {
-	flush := func() {
-		sent = b.drain(threadID, runLog, sent)
-	}
-	t := time.NewTicker(20 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-done:
-			flush()
 			return
-		case <-t.C:
-			flush()
+		}
+		yield(textEvent(ictx, "script", "echo: "+text), nil)
+	}
+}
+
+// promptText concatenates the text parts of the invocation's user content.
+func promptText(c *genai.Content) string {
+	var b strings.Builder
+	if c == nil {
+		return ""
+	}
+	for _, p := range c.Parts {
+		if p != nil {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
+}
+
+// textEvent wraps one model text chunk as a session event.
+func textEvent(ictx agent.InvocationContext, author, text string) *session.Event {
+	ev := session.NewEvent(ictx, ictx.InvocationID())
+	ev.Author = author
+	ev.Content = &genai.Content{Role: "model", Parts: []*genai.Part{{Text: text}}}
+	return ev
+}
+
+// Demo is the sandbox mount over a scripted runtime: seeds drive real
+// runs through the widget's own backend, so setup and serving can never
+// drift apart.
+type Demo struct {
+	RT    *adkruntime.Runtime
+	svc   session.Service
+	chat  *chatagent.Chat
+	Mount sandbox.Mount
+	Seeds map[string]func(ctx context.Context) error
+}
+
+// New builds the demo runtime, widget mount, and seeds.
+func New() (*Demo, error) {
+	a, err := agent.New(agent.Config{Name: DemoAgent, Run: scriptRun})
+	if err != nil {
+		return nil, err
+	}
+	svc := session.InMemoryService()
+	rt, err := adkruntime.New(adkruntime.Config{
+		AppName: "demo", Agents: map[string]agent.Agent{DemoAgent: a}, Sessions: svc,
+	})
+	if err != nil {
+		return nil, err
+	}
+	h := chatagent.New(rt, DemoAgent, chatagent.Options{
+		Path:   "/chat/:thread",
+		UserID: func(c *echo.Context) string { return DemoUser },
+	})
+	d := &Demo{RT: rt, svc: svc, chat: h}
+	d.Mount, d.Seeds = d.build()
+	return d, nil
+}
+
+// threadScope is the demo's fixed identity for a thread: the stamped
+// demo user, the demo app, the script agent, the named session.
+func (d *Demo) threadScope(thread string) scope.Scope {
+	return scope.ForUser(DemoUser).
+		Enter(scope.KeyApp, d.RT.AppName()).
+		Enter(scope.KeyAgent, DemoAgent).
+		Enter(scope.KeySession, thread)
+}
+
+// reset wipes one thread. The runtime auto-vivifies it on next touch,
+// so an "empty" seed is a delete, not a rebuild. Deleting a thread
+// that was never touched is a no-op.
+func (d *Demo) reset(ctx context.Context, thread string) error {
+	err := d.svc.Delete(ctx, &session.DeleteRequest{AppName: d.RT.AppName(), UserID: DemoUser, SessionID: thread})
+	if errors.Is(err, session.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// run posts one user turn through the real backend and waits for the
+// terminal, so seeds converge exactly like a browser would. Threads
+// auto-vivify on first touch, like the widget itself.
+func (d *Demo) run(ctx context.Context, thread, text string) error {
+	sc := d.threadScope(thread)
+	th, err := d.RT.OpenThread(ctx, sc)
+	if err != nil {
+		th, err = d.RT.CreateThreadWithID(ctx, sc)
+		if err != nil {
+			return err
+		}
+	}
+	in := newInput(thread, text)
+	if _, err := th.SendInput(ctx, in); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		snap, err := th.Snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		if !snap.Generating {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("demo: seed run never finished")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }
 
-// Build returns the sandbox mount plus seeds. The page representation
-// rides the widget resource, so relative Tag URLs resolve; the asset
-// sibling mounts beside it with a nil layout.
-func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context) error) {
-	h := chatagent.New(NewAgui(store), chatagent.Options{Path: "/chat/:thread"})
+// newInput builds the run input for a seed turn. Seeds mint their own
+// IDs, so a reseed that replays the same turns dedupes instead of
+// doubling them.
+func newInput(thread, text string) agui.RunInput {
+	return agui.RunInput{
+		ThreadID: thread,
+		RunID:    "r-seed-" + mintSuffix(),
+		Message:  agui.Message{ID: "m-seed-" + mintSuffix(), Role: "user", Text: text},
+	}
+}
 
+// mintSuffix mints 8 random hex chars for seed IDs.
+func mintSuffix() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("demo: rand: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// MessageCount reports the folded message count for a thread. The serve
+// harness and the sandbox test use it for state dumps.
+func (d *Demo) MessageCount(ctx context.Context, thread string) (int, error) {
+	th, err := d.RT.OpenThread(ctx, d.threadScope(thread))
+	if err != nil {
+		return 0, err
+	}
+	msgs, err := th.Transcript(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return len(msgs), nil
+}
+
+// build wires the page route over the widget resource plus the asset
+// sibling, and returns the reseedable seeds.
+func (d *Demo) build() (sandbox.Mount, map[string]func(ctx context.Context) error) {
+	h := d.chat
 	page := rest.Representation{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 		tid := c.Param("thread")
 		two := c.QueryParam("two") != ""
@@ -318,17 +233,17 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 			if _, err := io.WriteString(w, `</head><body>`); err != nil {
 				return err
 			}
-			if err := h.Tag(tid, chatagent.WithTheme("comic")).Render(ctx, w); err != nil {
+			if err := h.Tag(c, tid, chatagent.WithTheme("comic")).Render(ctx, w); err != nil {
 				return err
 			}
 			if two {
-				if err := h.Tag(tid, chatagent.WithTheme("comic"), chatagent.WithPrefix(tid+"-b")).Render(ctx, w); err != nil {
+				if err := h.Tag(c, tid, chatagent.WithTheme("comic"), chatagent.WithPrefix(tid+"-b")).Render(ctx, w); err != nil {
 					return err
 				}
 			}
 			// THROWAWAY B-demo only: Enter-to-send (Shift+Enter = newline),
 			// mirroring the builder's textarea onkeydown. Stock
-			// DefaultComposerView has no key handling — production widget
+			// DefaultComposerView has no key handling, so the production widget
 			// needs this in element.js or the composer slot.
 			if _, err := io.WriteString(w, `<script>document.addEventListener('keydown',function(e){var t=e.target;if(t&&t.name==='text'&&t.tagName==='TEXTAREA'&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();var f=t.closest('form');if(f)f.requestSubmit();}});</script>`); err != nil {
 				return err
@@ -356,40 +271,35 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 	}
 
 	seeds := map[string]func(ctx context.Context) error{
-		"full": func(context.Context) error {
-			store.Reset()
+		"full": func(ctx context.Context) error {
+			if err := d.reset(ctx, "t1"); err != nil {
+				return err
+			}
 			for i := 1; i <= 15; i++ {
 				n := strconv.Itoa(i)
-				l := agui.NewLog("t1")
-				em := agui.NewEmitter(l)
-				rid, uid, aid := "r-seed-"+n, "m-seed-u-"+n, "m-seed-a-"+n
-				_ = em.StartRun(agui.RunInput{ThreadID: "t1", RunID: rid, Message: agui.Message{ID: uid, Role: "user", Text: "question " + n}})
-				_ = em.StartText(uid, "user")
-				_ = em.WriteText(uid, "question "+n+" — lorem ipsum dolor sit amet")
-				_ = em.EndText(uid)
-				_ = em.StartText(aid, "assistant")
-				_ = em.WriteText(aid, "answer "+n+" — consectetur adipiscing elit, sed do eiusmod tempor")
-				_ = em.EndText(aid)
-				_ = em.FinishRun(nil, "stub")
-				for _, e := range l.List() {
-					_, _ = store.Append("t1", e)
+				if err := d.run(ctx, "t1", "question "+n+", lorem ipsum dolor sit amet"); err != nil {
+					return err
 				}
 			}
 			return nil
 		},
-		"empty": func(context.Context) error {
-			store.Reset()
-			return nil
+		"empty": func(ctx context.Context) error {
+			return d.reset(ctx, "t1")
 		},
-		"history": func(context.Context) error {
-			store.Reset()
-			SeedTurn(store, "t1", "hey", "hello back")
-			return nil
+		"history": func(ctx context.Context) error {
+			if err := d.reset(ctx, "t1"); err != nil {
+				return err
+			}
+			return d.run(ctx, "t1", "hey")
 		},
-		"failed": func(context.Context) error {
-			store.Reset()
-			SeedFailed(store, "t1")
-			return nil
+		"failed": func(ctx context.Context) error {
+			if err := d.reset(ctx, "t1"); err != nil {
+				return err
+			}
+			if err := d.run(ctx, "t1", "hey"); err != nil {
+				return err
+			}
+			return d.run(ctx, "t1", "fail now")
 		},
 	}
 	return sandbox.Mount{App: rest.App{Resources: []rest.Resource{res, h.Resource()[1]}}}, seeds

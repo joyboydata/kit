@@ -1,6 +1,6 @@
 # uicomponent
 
-Shared UI components as templ building blocks — no CSS framework, no
+Shared UI components as templ building blocks: no CSS framework, no
 JS, no opinions beyond the markup. Each package stands alone; import
 only what you render.
 
@@ -12,7 +12,7 @@ only what you render.
 
 ## heroicon
 
-One function per icon — an opaque class string stamped verbatim onto
+One function per icon: an opaque class string stamped verbatim onto
 the `<svg>`, with optional configs behind it:
 
 ```go
@@ -26,7 +26,7 @@ The set carries no styling: Tailwind utilities, your own classes, or
 nothing at all. `currentColor` stroke means icons inherit text color
 by default. Options (`WithSize`, `WithClass`, `WithStrokeWidth`,
 `WithLabel`) configure sizing, classes, stroke, and accessible names
-— see the `heroicon` package README for the table. Unlabelled icons
+(see the `heroicon` package README for the table). Unlabelled icons
 render `aria-hidden="true"`; presets `SizeSM`/`SizeMD`/`SizeLG` avoid
 magic numbers.
 

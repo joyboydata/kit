@@ -16,7 +16,7 @@ if err := app.Register(e); err != nil {
 
 `Register` is the same seam as every `hxecho` application. It
 pre-flights: Echo overwrites duplicate routes silently (last wins), so
-a duplicate method+path — on the Echo instance or twice in the App —
+a duplicate method+path (on the Echo instance or twice in the App)
 returns an error and registers nothing.
 
 ## Shape
@@ -49,17 +49,17 @@ What each declaration registers:
 | `Stream{Path: "events"}` | `GET {Path}/events` | SSE live regions |
 
 Sub-paths are always relative: a leading `/` is stripped, `""` means
-the resource path. No absolute override — off-prefix endpoints are
+the resource path. No absolute override. Off-prefix endpoints are
 their own `Resource`.
 
 ## Fragment vs page
 
 One URL serves two shapes, and the framework picks by request kind:
 
-- **Page** — a complete HTML document (`<html>`, head, shell, body).
+- **Page**: a complete HTML document (`<html>`, head, shell, body).
   Served on direct visits: address-bar navigation, link clicks,
   refresh. The `Layout` wraps the body.
-- **Fragment** — a bare HTML snippet: no `<html>`, no head, no shell.
+- **Fragment**: a bare HTML snippet: no `<html>`, no head, no shell.
   Served on HTMX requests (anything carrying `HX-Request: true`).
   htmx swaps it into the live DOM without reloading the page.
 
@@ -74,7 +74,7 @@ One URL serves two shapes, and the framework picks by request kind:
 
 - Paste `/apps?view=cards` into the address bar (or refresh it): the
   browser sends a plain `GET`, so rest wraps the fragment in `Layout`
-  and returns a full page. Every state has a URL that renders whole —
+  and returns a full page. Every state has a URL that renders whole:
   bookmarks, refresh, and back button keep working.
 - Click the button: htmx sends the same `GET` with `HX-Request: true`
   plus `HX-Target: app-list`, so rest returns the bare fragment and
@@ -83,7 +83,7 @@ One URL serves two shapes, and the framework picks by request kind:
 
 That is the whole trick: authors write one representation, users get
 both navigations. Dialogs and drawers go one step further with
-`EmbedOnly` — fragment-only by declaration, direct visits 404 — so a
+`EmbedOnly`: fragment-only by declaration (direct visits 404), so a
 URL that only makes sense inside a page can never render as one.
 
 ## Client setup (HTMX)
@@ -100,11 +100,11 @@ Two rules cover every interaction below:
 
 - **2xx swaps; anything else fires `htmx:responseError`.** htmx only
   swaps successful responses into the DOM. The error shapes never
-  swap by themselves — the shell listens for them (toast, re-enable
+  swap by themselves. The shell listens for them (toast, re-enable
   locked forms) instead of leaving the page stuck.
 - **`HX-Redirect` and `HX-Trigger` are automatic.** htmx navigates on
   `HX-Redirect` and fires `HX-Trigger` payloads as client events
-  with no extra code — the shell just needs a listener that turns
+  with no extra code. The shell just needs a listener that turns
   the toast event into a visible toast.
 
 ```html
@@ -146,7 +146,7 @@ the content moves on.
 
 The handler returns `SwapWith` (fragment swaps into `#app-status`),
 `RedirectTo` (htmx navigates via `HX-Redirect`), or `Hold` (empty
-response — nothing swaps, which is the point: for deletes pair it
+response. Nothing swaps, which is the point: for deletes pair it
 with `hx-swap="delete"` so the row removes itself). The POST
 carries no redirect logic; the command decides per client kind.
 
@@ -160,7 +160,7 @@ carries no redirect logic; the command decides per client kind.
 ```
 
 `sse-connect` opens one stream; each `sse-swap` names the region it
-receives. The value must equal the server `Event.Name` — that string
+receives. The value must equal the server `Event.Name`, that string
 is the entire contract binding a pushed frame to its element. One
 stream feeds many regions; `Replay` paints them all on connect, then
 only changed frames travel.
@@ -169,7 +169,7 @@ only changed frames travel.
 
 A `402` navigates to login on its own (`HX-Redirect`, with `?next=`
 so the composer can re-enable after login). A `5xx` arrives with an
-`HX-Trigger` toast payload and an empty body — the shell's toast
+`HX-Trigger` toast payload and an empty body. The shell's toast
 listener shows it; there is nothing to swap. A `4xx` fires
 `htmx:responseError` with the alert fragment as the response body:
 handle it in the listener (toast, unlock the form) rather than
@@ -177,7 +177,7 @@ expecting a swap.
 
 ## The Handler contract
 
-One signature — `func(c *echo.Context) (templ.Component, error)` —
+One signature, `func(c *echo.Context) (templ.Component, error)`,
 for representations, mutations, and stream resolvers. Return a
 component to render, or a coded error (`rest.E(code, msg)`); a nil
 component with a nil error is a framework 500, because
@@ -189,7 +189,7 @@ interprets them per client kind:
 | Return | Plain request | HTMX request |
 |---|---|---|
 | `rest.SwapWith(comp)` | renders fragment (layout-wrapped on direct) | renders fragment to swap in |
-| `rest.RedirectTo(url)` | `303` to `Location` | empty `200` with `HX-Redirect` (HTMX follows 3xx invisibly — the header navigates) |
+| `rest.RedirectTo(url)` | `303` to `Location` | empty `200` with `HX-Redirect` (HTMX follows 3xx invisibly, the header navigates) |
 | `rest.Hold()` | `204` | empty `200` (the file-delete shape) |
 | plain component | renders (layout-wrapped on direct) | renders fragment |
 
@@ -204,8 +204,8 @@ func publishApp(c *echo.Context) (templ.Component, error) {
 
 ## Layout and errors
 
-`Layout` takes the request — `func(c *echo.Context, body
-templ.Component) templ.Component` — so shells read per-request state
+`Layout` takes the request, `func(c *echo.Context, body
+templ.Component) templ.Component`, so shells read per-request state
 (the user, the active path). It runs for direct visits only; HTMX
 swaps receive the bare fragment. Nil means no shell.
 
@@ -238,7 +238,7 @@ var appsEvents = rest.Stream{
 }
 ```
 
-`Watch` adapts stores to subscriptions at the call site — it receives
+`Watch` adapts stores to subscriptions at the call site. It receives
 the request so apps build per-user subscriptions, and rest never
 imports a datastore. `Resolve` computes current frames on demand. The
 event `Name` binds the pushed frame to the element that swaps it (the
@@ -252,7 +252,7 @@ closes. A stream with no events 404s; a missing flusher 500s.
 
 ## Trying it
 
-`hxecho/rest/sandbox` is a runnable tour of everything above — a
+`hxecho/rest/sandbox` is a runnable tour of everything above: a
 notes app with named views, an `EmbedOnly` dialog, all three mutation
 commands, error shapes, and a two-region stream:
 
@@ -266,7 +266,7 @@ the same mount, so the demo and the gate cannot drift apart.
 
 ## Rules
 
-- Sub-paths are always relative — a leading `/` is stripped, `""`
+- Sub-paths are always relative: a leading `/` is stripped, `""`
   means the resource path. A leading-/ typo once registered `PATCH
   /:id` at root, so the override class was removed instead of warned
   about.

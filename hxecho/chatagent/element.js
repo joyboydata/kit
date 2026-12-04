@@ -67,11 +67,15 @@ class ChatThread extends HTMLElement {
     ev.preventDefault();
     if (this._sending) return;
     this._sending = true;
+    this._clearSendError();
     const body = new FormData(form);
     fetch(this.postURL, { method: "POST", body })
       .then((res) => {
         this._sending = false;
-        if (!res.ok) return;
+        if (!res.ok) {
+          this._sendError();
+          return;
+        }
         const text = form.querySelector('[name="text"]');
         // The retry form reposts a fixed body; only clear free text.
         if (text instanceof HTMLTextAreaElement) text.value = "";
@@ -80,7 +84,26 @@ class ChatThread extends HTMLElement {
       })
       .catch(() => {
         this._sending = false;
+        this._sendError();
       });
+  }
+
+  // Show a transient send failure in the error region. The next server
+  // frame overwrites it, so a stale message never sticks around.
+  _sendError() {
+    this._clearSendError();
+    const box = this.querySelector(`#${CSS.escape(this.frameName("error"))}`);
+    if (!box) return;
+    const div = document.createElement("div");
+    div.className = "hxchat-error";
+    div.setAttribute("data-chat-send-error", "");
+    div.textContent = "Couldn't send. Check your connection and try again.";
+    box.appendChild(div);
+  }
+
+  _clearSendError() {
+    const prev = this.querySelector("[data-chat-send-error]");
+    if (prev) prev.remove();
   }
 
   _open() {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joyboydata/kit/agui"
+	"github.com/joyboydata/kit/scope"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/memory"
 	"google.golang.org/adk/v2/plugin"
@@ -100,13 +101,58 @@ func (r *Runtime) Close() error {
 	return nil
 }
 
-// CreateThread mints one stable conversation pinned to agentName.
-func (r *Runtime) CreateThread(ctx context.Context, agentName, userID string) (Thread, error) {
-	if _, ok := r.runners[agentName]; !ok {
-		return Thread{}, fmt.Errorf("adkruntime: unknown agent %q", agentName)
+// threadScope builds the canonical scope for a thread: the runtime's app
+// plus the claimed user, agent, and session. The app segment always comes
+// from config; a scope carrying a different app is rejected by checkScope.
+func (r *Runtime) threadScope(userID, agentName, threadID string) scope.Scope {
+	return scope.ForUser(userID).Enter(scope.KeyApp, r.appName).Enter(scope.KeyAgent, agentName).Enter(scope.KeySession, threadID)
+}
+
+// checkScope validates a call-site scope: user, agent, and session are
+// mandatory; a present app must match this runtime. Fail closed.
+func (r *Runtime) checkScope(s scope.Scope) (userID, agentName, threadID string, err error) {
+	if err := s.Require(scope.KeyUser, scope.KeyAgent, scope.KeySession); err != nil {
+		return "", "", "", err
 	}
-	if userID == "" {
-		return Thread{}, fmt.Errorf("adkruntime: userID is required")
+	if app, ok := s.Get(scope.KeyApp); ok && app != r.appName {
+		return "", "", "", fmt.Errorf("adkruntime: scope app %q does not match runtime %q", app, r.appName)
+	}
+	userID, _ = s.Get(scope.KeyUser)
+	agentName, _ = s.Get(scope.KeyAgent)
+	threadID, _ = s.Get(scope.KeySession)
+	if _, ok := r.runners[agentName]; !ok {
+		return "", "", "", fmt.Errorf("adkruntime: unknown agent %q", agentName)
+	}
+	return userID, agentName, threadID, nil
+}
+
+// checkScopeForCreate validates a create-site scope: user and agent are
+// mandatory, session must be absent (it is minted).
+func (r *Runtime) checkScopeForCreate(s scope.Scope) (userID, agentName string, err error) {
+	if err := s.Require(scope.KeyUser, scope.KeyAgent); err != nil {
+		return "", "", err
+	}
+	if _, ok := s.Get(scope.KeySession); ok {
+		return "", "", fmt.Errorf("adkruntime: create scope must not carry a session; it is minted")
+	}
+	if app, ok := s.Get(scope.KeyApp); ok && app != r.appName {
+		return "", "", fmt.Errorf("adkruntime: scope app %q does not match runtime %q", app, r.appName)
+	}
+	userID, _ = s.Get(scope.KeyUser)
+	agentName, _ = s.Get(scope.KeyAgent)
+	if _, ok := r.runners[agentName]; !ok {
+		return "", "", fmt.Errorf("adkruntime: unknown agent %q", agentName)
+	}
+	return userID, agentName, nil
+}
+
+// CreateThread mints one stable conversation from a scope carrying user
+// and agent (session is minted). The scope's app, when present, must
+// match this runtime.
+func (r *Runtime) CreateThread(ctx context.Context, s scope.Scope) (Thread, error) {
+	userID, agentName, err := r.checkScopeForCreate(s)
+	if err != nil {
+		return Thread{}, err
 	}
 	id := uuid.NewString()
 	if _, err := r.svc.Create(ctx, &session.CreateRequest{
@@ -115,17 +161,33 @@ func (r *Runtime) CreateThread(ctx context.Context, agentName, userID string) (T
 	}); err != nil {
 		return Thread{}, err
 	}
-	return Thread{rt: r, userID: userID, threadID: id, agentName: agentName}, nil
+	return Thread{rt: r, scope: r.threadScope(userID, agentName, id)}, nil
 }
 
-// OpenThread resolves a known conversation and its pinned agent.
-// Fail-closed: unknown IDs error, never auto-create.
-func (r *Runtime) OpenThread(ctx context.Context, agentName, userID, threadID string) (Thread, error) {
-	if agentName == "" || userID == "" || threadID == "" {
-		return Thread{}, fmt.Errorf("adkruntime: agentName, userID and threadID are required")
+// CreateThreadWithID mints a conversation under a caller-supplied session
+// ID (e.g. the widget's URL thread). Fails if the ID is taken — the caller
+// retries with a fresh one, never silently reuses one.
+func (r *Runtime) CreateThreadWithID(ctx context.Context, s scope.Scope) (Thread, error) {
+	userID, agentName, threadID, err := r.checkScope(s)
+	if err != nil {
+		return Thread{}, err
 	}
-	if _, ok := r.runners[agentName]; !ok {
-		return Thread{}, fmt.Errorf("adkruntime: unknown agent %q", agentName)
+	if _, err := r.svc.Create(ctx, &session.CreateRequest{
+		AppName: r.appName, UserID: userID, SessionID: threadID,
+		State: map[string]any{agentBinding: agentName},
+	}); err != nil {
+		return Thread{}, err
+	}
+	return Thread{rt: r, scope: r.threadScope(userID, agentName, threadID)}, nil
+}
+
+// OpenThread resolves a known conversation from a full scope (user, agent,
+// session; app must match when present). The stored agent binding must
+// agree with the scope's — fail closed on mismatch, never auto-create.
+func (r *Runtime) OpenThread(ctx context.Context, s scope.Scope) (Thread, error) {
+	userID, agentName, threadID, err := r.checkScope(s)
+	if err != nil {
+		return Thread{}, err
 	}
 	resp, err := r.svc.Get(ctx, &session.GetRequest{
 		AppName: r.appName, UserID: userID, SessionID: threadID,
@@ -140,7 +202,7 @@ func (r *Runtime) OpenThread(ctx context.Context, agentName, userID, threadID st
 	if name != agentName {
 		return Thread{}, fmt.Errorf("adkruntime: thread %q belongs to agent %q, not %q", threadID, name, agentName)
 	}
-	return Thread{rt: r, userID: userID, threadID: threadID, agentName: name}, nil
+	return Thread{rt: r, scope: r.threadScope(userID, agentName, threadID)}, nil
 }
 
 // Resume scans all sessions and returns threads with open runs.
@@ -170,7 +232,7 @@ func (r *Runtime) Resume(ctx context.Context) ([]Thread, error) {
 		if len(openRuns(drainEvents(resp.Session))) == 0 {
 			continue
 		}
-		out = append(out, Thread{rt: r, userID: s.UserID(), threadID: s.ID(), agentName: name})
+		out = append(out, Thread{rt: r, scope: r.threadScope(s.UserID(), name, s.ID())})
 	}
 	return out, nil
 }
@@ -179,6 +241,9 @@ func (r *Runtime) Resume(ctx context.Context) ([]Thread, error) {
 func (r *Runtime) NotifyRuns() (wake <-chan struct{}, cancel func()) {
 	return r.svc.subscribeRuns()
 }
+
+// AppName returns the application namespace this runtime serves.
+func (r *Runtime) AppName() string { return r.appName }
 
 func agentNameOf(sess session.Session) (string, error) {
 	v, err := sess.State().Get(agentBinding)
@@ -192,27 +257,40 @@ func agentNameOf(sess session.Session) (string, error) {
 	return name, nil
 }
 
-// Thread is one stable conversation pinned to one agent.
+// Thread is one stable conversation: one scope, one agent.
 type Thread struct {
-	rt        *Runtime
-	userID    string
-	threadID  string
-	agentName string
+	rt    *Runtime
+	scope scope.Scope
 }
 
-// ID returns the conversation identifier.
-func (t Thread) ID() string { return t.threadID }
+// ID returns the conversation (session) identifier.
+func (t Thread) ID() string {
+	id, _ := t.scope.Get(scope.KeySession)
+	return id
+}
 
 // AgentName returns the pinned agent.
-func (t Thread) AgentName() string { return t.agentName }
+func (t Thread) AgentName() string {
+	name, _ := t.scope.Get(scope.KeyAgent)
+	return name
+}
+
+// Scope returns the thread's full identity scope.
+func (t Thread) Scope() scope.Scope { return t.scope }
+
+// userID resolves the thread owner for service calls.
+func (t Thread) userID() string {
+	id, _ := t.scope.Get(scope.KeyUser)
+	return id
+}
 
 func (t Thread) runner() (*runner.Runner, error) {
 	if t.rt == nil {
 		return nil, fmt.Errorf("adkruntime: nil runtime")
 	}
-	r, ok := t.rt.runners[t.agentName]
+	r, ok := t.rt.runners[t.AgentName()]
 	if !ok {
-		return nil, fmt.Errorf("adkruntime: unknown agent %q", t.agentName)
+		return nil, fmt.Errorf("adkruntime: unknown agent %q", t.AgentName())
 	}
 	return r, nil
 }
@@ -235,7 +313,7 @@ func (t Thread) SendInput(ctx context.Context, in agui.RunInput) (string, error)
 	if runID == "" {
 		runID = uuid.NewString()
 	}
-	rt, userID, threadID := t.rt, t.userID, t.threadID
+	rt, userID, threadID := t.rt, t.userID(), t.ID()
 	lk := rt.lockFor(userID, threadID)
 	if !lk.TryLock() {
 		return "", fmt.Errorf("%w: %s", ErrBusy, threadID)
@@ -250,7 +328,7 @@ func (t Thread) SendInput(ctx context.Context, in agui.RunInput) (string, error)
 	}
 	t.rt.svc.broadcastRuns()
 	msg := userContent(agui.RunInput{
-		ThreadID: t.threadID, RunID: runID,
+		ThreadID: t.ID(), RunID: runID,
 		Message: in.Message, Messages: in.Messages, Resume: in.Resume,
 	})
 	go func() {
@@ -281,7 +359,7 @@ func (t Thread) Resume(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	lk := t.rt.lockFor(t.userID, t.threadID)
+	lk := t.rt.lockFor(t.userID(), t.ID())
 	if !lk.TryLock() {
 		return nil, nil
 	}
@@ -294,7 +372,7 @@ func (t Thread) Resume(ctx context.Context) ([]string, error) {
 		}
 		msg := &genai.Content{Role: "user", Parts: []*genai.Part{{Text: run.prompt}}}
 		var runErr error
-		for ev, err := range r.Run(ctx, t.userID, t.threadID, msg, agent.RunConfig{}) {
+		for ev, err := range r.Run(ctx, t.userID(), t.ID(), msg, agent.RunConfig{}) {
 			if err != nil {
 				runErr = err
 				break
@@ -330,6 +408,7 @@ func (t Thread) Snapshot(ctx context.Context) (Snapshot, error) {
 			snap.LastOutcome = m.outcome
 			snap.LastError = ""
 			snap.Latest = "completed"
+			snap.LastRunID = m.runID
 			if m.outcome == outcomeError {
 				snap.LastError = m.message
 				snap.Latest = "error"
@@ -345,7 +424,7 @@ func (t Thread) ActiveRuns(ctx context.Context) ([]agui.Event, error) {
 	var out []agui.Event
 	for _, r := range openRuns(evs) {
 		out = append(out, agui.Event{
-			Type: agui.EventRunStarted, ThreadID: t.threadID, RunID: r.runID,
+			Type: agui.EventRunStarted, ThreadID: t.ID(), RunID: r.runID,
 		})
 	}
 	return out, nil
@@ -353,7 +432,7 @@ func (t Thread) ActiveRuns(ctx context.Context) ([]agui.Event, error) {
 
 // Transcript returns the thread's messages in AGUI protocol types.
 func (t Thread) Transcript(ctx context.Context) ([]agui.Message, error) {
-	return agui.Fold(buildEvents(t.threadID, t.events(ctx))), nil
+	return agui.Fold(buildEvents(t.ID(), t.events(ctx))), nil
 }
 
 // Subscribe streams AGUI events, snapshot first then realtime, closing at
@@ -391,13 +470,13 @@ func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (<-chan agui.Event
 			}
 			return true
 		}
-		if !emit(buildEvents(t.threadID, t.events(ctx))) {
+		if !emit(buildEvents(t.ID(), t.events(ctx))) {
 			return
 		}
 		if t.rt == nil {
 			return
 		}
-		wake, unsub := t.rt.svc.subscribe(t.rt.appName, t.userID, t.threadID)
+		wake, unsub := t.rt.svc.subscribe(t.rt.appName, t.userID(), t.ID())
 		if wake == nil {
 			return
 		}
@@ -410,7 +489,7 @@ func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (<-chan agui.Event
 				return
 			case <-wake:
 			}
-			if !emit(buildEvents(t.threadID, t.events(ctx))) {
+			if !emit(buildEvents(t.ID(), t.events(ctx))) {
 				return
 			}
 		}
@@ -428,7 +507,7 @@ func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (<-chan agui.Event
 
 func (t Thread) get() (session.Session, error) {
 	resp, err := t.rt.svc.Get(context.Background(), &session.GetRequest{
-		AppName: t.rt.appName, UserID: t.userID, SessionID: t.threadID,
+		AppName: t.rt.appName, UserID: t.userID(), SessionID: t.ID(),
 	})
 	if err != nil {
 		return nil, err
@@ -438,7 +517,7 @@ func (t Thread) get() (session.Session, error) {
 
 func (t Thread) events(ctx context.Context) []*session.Event {
 	resp, err := t.rt.svc.Get(ctx, &session.GetRequest{
-		AppName: t.rt.appName, UserID: t.userID, SessionID: t.threadID,
+		AppName: t.rt.appName, UserID: t.userID(), SessionID: t.ID(),
 	})
 	if err != nil {
 		return nil
@@ -468,4 +547,5 @@ type Snapshot struct {
 	Latest      string
 	LastOutcome string
 	LastError   string
+	LastRunID   string
 }

@@ -91,7 +91,7 @@ Gets implicit cwd reads; no XDG, no explicit file flag.
 
 librarian does **not** use `xcfg.Load`: it hand-rolls viper and splits cwd
 behavior across build tags (`config_dev.go` adds project-local paths,
-`config_nofile.go` searches XDG/global only) — two binaries, two contracts:
+`config_nofile.go` searches XDG/global only): two binaries, two contracts:
 
 ```go
 // config_nofile.go — release setupViper
@@ -129,7 +129,7 @@ func setupViper(v *viper.Viper) {
 ```
 
 workspace hand-rolls viper on config name `workspace` with
-`AddConfigPaths` plus its own env loop — closest to the desired
+`AddConfigPaths` plus its own env loop, closest to the desired
 AppLoader, but bespoke:
 
 ```go
@@ -189,35 +189,35 @@ defaults).
 
 ## Approaches (v2 vs modify)
 
-**Option A — new `kit/config/v2` API, keep current symbols frozen.**
+**Option A: new `kit/config/v2` API, keep current symbols frozen.**
 Callers opt in one by one; old `Load`/`AddConfigPaths` behavior (incl. cwd
 reads) stays green during migration. Cost: two loader contracts live side by
 side; the cwd-read footgun stays importable; librarian's build-tag split must
 still be unpicked inside v2; three bespoke env-injection loops persist until
 every caller moves. Payoff only matters with external/unknown consumers.
 
-**Option B — evolve in place (modify `Load` / `AddConfigPaths` surface).**
+**Option B: evolve in place (modify `Load` / `AddConfigPaths` surface).**
 Change the contract where it stands: remove implicit cwd reads, add the two
 loaders (+ `FlagPath`), unify env injection, keep `ConfigSearchDirs` semantics.
 Cost: flag-day for the three known callers (all first-party, all listed above);
 any out-of-tree importer of `xcfg.Load` sees a behavior break. Benefit: one
 contract, no drift period, the footgun disappears instead of being deprecated.
 
-**Recommendation: Option B — modify in place.** Caller surface is exactly three
+**Recommendation: Option B (modify in place).** Caller surface is exactly three
 first-party sites (apliq wrapper + librarian + workspace); no external
 consumers exist in the workspace. A v2 package buys parallel-run safety nobody
 needs while doubling the API to document and test. The breaking change (killing
-implicit cwd reads) *is* the fix — versioning around it preserves the bug.
+implicit cwd reads) *is* the fix. Versioning around it preserves the bug.
 
 ## Consequences
 
 - Positive: single loader contract; cwd-poisoning class eliminated; dev/prod
   parity via explicit `--config`; fail-closed uniform across server and app
   paths; pretty-print gives every incident a "what did it start with" line.
-- Tradeoffs: flag-day — all three callers migrate together; `xcfg.Load(cfg,
+- Tradeoffs: flag-day, all three callers migrate together; `xcfg.Load(cfg,
   prefix)` callers must pass a `FlagPath` (even if `""`).
 - Risks: operators relying on accidental cwd `config.yaml` (apliq serve) get a
-  startup error instead of silent pickup — intended, but announce it; XDG-only
+  startup error instead of silent pickup (intended, but announce it); XDG-only
   AppLoader means a misplaced file is silently ignored unless `--config` is
   passed (mitigated by pretty-print `source: default` visibility + `file:`
   field showing which file won).
@@ -261,12 +261,12 @@ implicit cwd reads) *is* the fix — versioning around it preserves the bug.
   `api_key`, or `password` (case-insensitive), **or** it carries
   `validate:"required"` with an empty default and no file/env value present
   (shown as `[MISSING]` + startup aborts). Required-but-present secrets still
-  print as `[REDACTED]` — never the value. Non-secret values print verbatim.
+  print as `[REDACTED]`. Never the value. Non-secret values print verbatim.
 - **New tag:** `secret:"true"` is the explicit marker; teams add it to any
   credential the substring heuristic misses (e.g. apliq `AuthConfig.ClientID`
   at `apliq/internal/config/config.go`, librarian `LLM.APIKey` /
   `Context7.APIKey` at `klaboterman/cmd/librarian/config.go`, mayar/api tokens).
-- **Hook:** explicit call, not loader side-effect — loader returns
+- **Hook:** explicit call, not loader side-effect. Loader returns
   `{ Config, FileUsed, Sources map[key]source }`; caller invokes
   `PrintResolved(cfg, meta)` (or `LogResolved`) immediately after successful
   load, before serving. Keeps libraries quiet and gives each `main.go` entry
@@ -277,7 +277,7 @@ implicit cwd reads) *is* the fix — versioning around it preserves the bug.
 
 - Final Go symbol names/signatures (`Options` struct vs variadic) at
   implementation time; this ADR binds behavior, not identifiers.
-- Whether `secret:"true"` also triggers `validate:"required"` implicitly —
+- Whether `secret:"true"` also triggers `validate:"required"` implicitly,
   currently no; redaction and requirement stay orthogonal.
 
 ## References

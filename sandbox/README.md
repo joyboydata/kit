@@ -3,8 +3,8 @@
 sandbox runs an isolated, controllable server for exactly one
 `rest.App`: your real app booted in-process on a throwaway port with
 throwaway data, so end-to-end tests exercise the actual `rest.App`
-in isolation instead of mocks of it. State is programmable — named
-seeds set it up, the control plane switches it mid-run — letting each
+in isolation instead of mocks of it. State is programmable: named
+seeds set it up, the control plane switches it mid-run, letting each
 test put the app in the exact state it needs, drive the real stack,
 and assert on what changed.
 
@@ -17,23 +17,23 @@ it, the caller closes it.
 
 If `httptest` gives you one request against one handler, sandbox gives
 you the whole running server plus a fresh world per test. The app it
-boots is always a `rest.App` — resources, mutations, and streams with
-HTMX policy — registered on the harness Echo instance; anything else
+boots is always a `rest.App`: resources, mutations, and streams with
+HTMX policy, registered on the harness Echo instance; anything else
 rides along via `Mount.Extra`.
 
 The point is a **stateful** app under test control: seeds reset and
-populate through the control plane — reseed the data
+populate through the control plane: reseed the data
 (`PUT /_control/state`), script the fakes (`PUT/POST
-/_control/world`), read the state back (`GET /_control/state`) — so
+/_control/world`), read the state back (`GET /_control/state`), so
 every test sets up its world, drives the real stack, and asserts on
 what changed, without touching internals. This matters doubly for
 HTMX apps: fragment-vs-page, swaps, redirects, and streams all hinge
-on request kind and headers, which no unit test can exercise — the
+on request kind and headers, which no unit test can exercise: the
 only way to ensure the behavior is to actually run it.
 
 ## Quickstart: boot it, hit it
 
-The fastest way to feel it is the notes demo — a real `rest.App`
+The fastest way to feel it is the notes demo: a real `rest.App`
 with views, mutations, and a stream, behind the harness:
 
 ```bash
@@ -52,13 +52,13 @@ curl -X POST http://127.0.0.1:PORT/_control/state -d '{"scenario":"empty"}'  # r
 ```
 
 `Ctrl-C` stops it. In tests the same shape is `sandbox.Start(...)` +
-`env.WebClient()` + `env.Seed(...)` + `env.Close()` — the Mount
+`env.WebClient()` + `env.Seed(...)` + `env.Close()`: the Mount
 section below.
 
 ## Starting a run: your mount, served
 
-The common case: your `rest.App` value already exists — built inline
-in the test or by a helper — and you want it served with starting
+The common case: your `rest.App` value already exists (built inline
+in the test or by a helper) and you want it served with starting
 state:
 
 ```go
@@ -79,24 +79,24 @@ _ = env.Seed("published") // rerun seed over HTTP
 
 What each piece is, and whether you need it:
 
-- **`Mount.App`** — your `rest.App`. Always required: this is the
+- **`Mount.App`**: your `rest.App`. Always required: this is the
   thing being tested.
-- **`Mount.Host`** — only if your app dispatches on `Host`
+- **`Mount.Host`**: only if your app dispatches on `Host`
   (subdomain routing) or you fire webhooks at it. It names the host
   the app would see in production; skip it otherwise.
-- **`Mount.Extra`** — raw Echo routes beside the resources (extra
+- **`Mount.Extra`**: raw Echo routes beside the resources (extra
   methods, file serving). Skip it unless a URL can't be a resource.
-- **`WithSeeds(seeds, default)`** — named starting states plus the
+- **`WithSeeds(seeds, default)`**: named starting states plus the
   default applied at boot, in one call so the default can never name
   a missing seed. Each seed starts by resetting its stores, then
   populates; reseed reruns the func, nothing is wiped for you.
-- **`WithDumpStateFn`** — what `GET /_control/state` returns so tests
+- **`WithDumpStateFn`**: what `GET /_control/state` returns so tests
   can assert on the world. Nil renders null; one function that reads
   whatever the seeds left, so the shape stays fixed while contents
   vary per scenario.
-- **`WithExternals`** — fake services behind `/_control/world`.
+- **`WithExternals`**: fake services behind `/_control/world`.
   Omit it when the app calls nothing outside itself.
-- **`WithBackground`** — starters running after the default seed
+- **`WithBackground`**: starters running after the default seed
   (agent runners, watchers); stopped on `Close`. Omit it unless
   something must run beside the app.
 
@@ -106,7 +106,7 @@ create them before `Start`, close and remove them after.
 ## Shared state lives outside
 
 When handlers and seeds must close over the same stores, create them
-before `Start` — on throwaway dirs from `CreateStateDirs` so parallel runs and
+before `Start`, on throwaway dirs from `CreateStateDirs` so parallel runs and
 reseeds can't collide:
 
 ```go
@@ -127,7 +127,7 @@ env, err := sandbox.Start(mount,
 )
 ```
 
-The same store object serves every reseed — runner subscriptions and
+The same store object serves every reseed: runner subscriptions and
 handler captures never get swapped out, because nothing is reopened.
 `CreateStateDirs` is a helper, not a harness contract: keep state in memory and
 skip it entirely.
@@ -151,15 +151,15 @@ explicit per-fire host wins, the mount host is the fallback.
 | Method | Path | What |
 |---|---|---|
 | `GET` | `/_control/state` | `DumpStateFn()` snapshot (nil renders null) |
-| `PUT` | `/_control/state` | `{"scenario": "x"}` — reset externals, rerun seed |
+| `PUT` | `/_control/state` | `{"scenario": "x"}`: reset externals, rerun seed |
 | `POST` | `/_control/seed` | compat alias for the above |
 | `GET` | `/_control/scenarios` | seed names |
 | `GET` | `/_control/world` | every external's `State()` |
 | `GET` / `PUT` | `/_control/world/:name` | one external's state / `Set` it |
-| `POST` | `/_control/world/:name/fire` | `Fire(host)` — dials the mount with `req.Host` set |
+| `POST` | `/_control/world/:name/fire` | `Fire(host)`: dials the mount with `req.Host` set |
 
 `Env.Seed` drives the reseed over HTTP like any out-of-process
-driver would — tests never touch internals to change state. Unknown
+driver would. Tests never touch internals to change state. Unknown
 scenarios and a default naming a missing seed both fail fast at the
 call that names them.
 
@@ -183,7 +183,7 @@ app with `req.Host` set to the given host (never the dial address),
 services.
 
 Behavior control rule: app pages plus action endpoints go through
-`Mount.Extra` — the raw-handler escape hatch beside `Resources`,
+`Mount.Extra`: the raw-handler escape hatch beside `Resources`,
 running on the same Echo instance (extra methods, `e.Any` file
 serving, host-dispatched subdomains). A behavior neither `Extra` nor
 `External` can express is a deliberate contract gap: add the minimal

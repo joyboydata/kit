@@ -1,29 +1,30 @@
 # adkruntime
 
 `adkruntime` is an ADK runtime that hosts multiple agents on one shared
-session service and one shared memory service — so one app can offer
+session service and one shared memory service, so one app can offer
 several specialized agents against a single user memory (e.g. a support
 agent, a sales agent, and a scheduler that all remember the same user).
-It exists to control
-running agents — every run is tracked in the session log, so an
+It exists to control running agents: every run is tracked in the session log, so an
 interrupted agent resumes where it left off after a service restart. It
 adopts the AGUI spec as its agent-to-UI protocol: the event model and
 patterns (lifecycle, streaming triads, snapshot-delta folds,
-interrupt-resume shapes) with no custom wire types — `Transcript`
+interrupt-resume shapes) with no custom wire types: `Transcript`
 returns `[]agui.Message`, `Subscribe` streams `agui.Event`, errors map
 to `RUN_ERROR` / `ErrBusy`. There is no wire transport here, by design:
-AGUI's HTTP+SSE / Protobuf bindings will never live in this package —
-the host app owns the wire.
+AGUI's HTTP+SSE / Protobuf bindings will never live in this package.
+The host app owns the wire.
 
 Built for server-rendered architecture: the server controls and renders
 the UI and sends UI representation across the wire (HTML fragments over
 SSE, e.g. `hxecho`/`chatagent`). That differs from stock AGUI, which
 transfers AGUI events across the wire to a client SDK. Here AGUI events
-travel in-process through Go channels — `Subscribe` yields them to the
-server renderer, which folds and frames them — and only rendered UI
+travel in-process through Go channels. `Subscribe` yields them to the
+server renderer, which folds and frames them, and only rendered UI
 crosses the network.
 
 ```go
+import "github.com/joyboydata/kit/scope"
+
 rt, _ := adkruntime.New(adkruntime.Config{
   AppName: "myapp",
   Agents:  map[string]agent.Agent{"support": supportAgent, "sales": salesAgent},
@@ -31,8 +32,8 @@ rt, _ := adkruntime.New(adkruntime.Config{
 })
 defer rt.Close()
 
-th, _ := rt.CreateThread(ctx, "support", "user-1") // pinned: (agent, user, thread)
-runID, _ := th.SendInput(ctx, agui.RunInput{
+th, _ := rt.CreateThread(ctx, scope.ForUser("user-1").Enter(scope.KeyAgent, "support"))
+runID, err := th.SendInput(ctx, agui.RunInput{
   Message: agui.Message{Role: "user", Text: "hello"},
 }) // async: returns at dispatch, terminal lands later
 if errors.Is(err, adkruntime.ErrBusy) { /* composer locked, retry later */ }
@@ -49,17 +50,26 @@ for _, th := range threads { th.Resume(ctx) }
 _ = runID
 ```
 
+## Identity is a Scope
+
+Every call takes a `scope.Scope` (`user → app → agent → session`).
+`CreateThread` needs user+agent (session minted, app from the runtime);
+`CreateThreadWithID` and `OpenThread` need the full scope. Segments are
+`scope.Key*` constants, missing segments and app or agent mismatches
+fail closed, and `Thread.Scope()` returns the identity back.
+`Runtime.AppName()` exposes the app segment for scope builders.
+
 ## Why not ADK `Runner` or `launcher`?
 
-* [`runner.Runner`](https://pkg.go.dev/google.golang.org/adk/v2/runner) ([runtime docs](https://adk.dev/runtime/)): ADK's programmatic engine. You build `runner.New(Config{Agent, SessionService, ...})` and call `Run`/`RunLive` per request — one root agent + one store per instance, thread bookkeeping left to you.
-* [`cmd/launcher`](https://adk.dev/runtime/api-server/) ([CLI](https://adk.dev/runtime/command-line/)): ADK's deployable host — console / web / API sublaunchers that load agents, build a `Runner` per request, and serve REST/SSE. You adopt its transport and session choices wholesale.
+* [`runner.Runner`](https://pkg.go.dev/google.golang.org/adk/v2/runner) ([runtime docs](https://adk.dev/runtime/)): ADK's programmatic engine. You build `runner.New(Config{Agent, SessionService, ...})` and call `Run`/`RunLive` per request: one root agent + one store per instance, thread bookkeeping left to you.
+* [`cmd/launcher`](https://adk.dev/runtime/api-server/) ([CLI](https://adk.dev/runtime/command-line/)): ADK's deployable host: console / web / API sublaunchers that load agents, build a `Runner` per request, and serve REST/SSE. You adopt its transport and session choices wholesale.
 * `adkruntime`: the library middle. Same `Runner` underneath, owned long-lived, multi-agent, with thread handles, status folds, live tails, and restart recovery. Your app owns transport.
 
 ## Use cases
 
 ### Configure with ADK primitives
 
-Agents are plain [ADK agents](https://adk.dev/agents/) — start with
+Agents are plain [ADK agents](https://adk.dev/agents/): start with
 [simple agents](https://adk.dev/agents/llm-agents/) ([`agent.New`](https://pkg.go.dev/google.golang.org/adk/v2/agent))
 and graduate to [custom agents](https://adk.dev/agents/custom-agents/)
 when needed. Tools live on the agent, not on the runtime.
@@ -101,17 +111,18 @@ defer rt.Close()
 ### Create a thread, send a message, render the chat
 
 ```go
-// Open the conversation (pinned to one agent, one user).
-th, err := rt.CreateThread(ctx, "support", userID)
+// Open the conversation (one scope, one agent, one user).
+buy := scope.ForUser(userID).Enter(scope.KeyAgent, "support")
+th, err := rt.CreateThread(ctx, buy)
 // ...later, or on another request:
-// th, err := rt.OpenThread(ctx, "support", userID, threadID)
+// th, err := rt.OpenThread(ctx, buy.Enter(scope.KeySession, threadID))
 
 // Dispatch. Async: returns at dispatch; the turn finishes in the background.
 runID, err := th.SendInput(ctx, agui.RunInput{
   Message: agui.Message{Role: "user", Text: prompt},
 })
 if errors.Is(err, adkruntime.ErrBusy) {
-  // composer stays locked — tell the UI to retry when ActiveRuns clears
+  // composer stays locked, tell the UI to retry when ActiveRuns clears
 }
 
 // First paint: folded messages.
@@ -157,11 +168,3 @@ for _, th := range threads {
 
 In-flight-at-crash replays the dispatch-time user text; a run that already
 closed is skipped (`Resume` only sees started-without-outcome).
-
-## Relation to `chatagent`
-
-`adkruntime` adopts AGUI types but is not yet a drop-in `chatagent.Agui`:
-the widget keys by bare `threadID` with auto-vivify, while `Thread` is
-keyed `(agent, user, thread)` with explicit create. The remaining adapter
-maps `threadID → (agent, user)`, auto-creates on first `SendInput`, and
-forwards `Transcript`/`Subscribe` straight through.

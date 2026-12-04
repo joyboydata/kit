@@ -4,59 +4,52 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"iter"
+	"net/http"
+	"net/http/httptest"
 	"strings"
-	"sync"
 
 	"github.com/a-h/templ"
+	"github.com/labstack/echo/v5"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
+	"github.com/joyboydata/kit/adkruntime"
 	"github.com/joyboydata/kit/agui"
 	"github.com/joyboydata/kit/hxecho/chatagent"
 )
 
-// stubAgui is a minimal in-memory Agui for the examples.
-// SendInput answers inline; Transcript reads the log; Stream is empty.
-type stubAgui struct {
-	mu     sync.Mutex
-	events map[string][]agui.Event
-}
-
-func newStubAgui() *stubAgui { return &stubAgui{events: map[string][]agui.Event{}} }
-
-func (s *stubAgui) SendInput(ctx context.Context, in agui.RunInput) error {
-	runLog := agui.NewLog(in.ThreadID)
-	em := agui.NewEmitter(runLog)
-	if err := em.StartRun(in); err != nil {
-		return err
+// exampleChat builds a throwaway runtime chat. The examples below only
+// exercise construction (Resource paths, Tag/Head markup, StreamURL),
+// so the stub agent never runs.
+func exampleChat() *chatagent.Chat {
+	a, err := agent.New(agent.Config{
+		Name: "echo",
+		Run: func(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+			return func(yield func(*session.Event, error) bool) {
+				ev := session.NewEvent(ictx, ictx.InvocationID())
+				ev.Author = "echo"
+				ev.Content = &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "hi"}}}
+				yield(ev, nil)
+			}
+		},
+	})
+	if err != nil {
+		panic(err)
 	}
-	if err := em.StartText(in.Message.ID, "user"); err != nil {
-		return err
+	rt, err := adkruntime.New(adkruntime.Config{AppName: "test", Agents: map[string]agent.Agent{"echo": a}})
+	if err != nil {
+		panic(err)
 	}
-	if err := em.WriteText(in.Message.ID, in.Message.Text); err != nil {
-		return err
-	}
-	if err := em.EndText(in.Message.ID); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events[in.ThreadID] = append(s.events[in.ThreadID], runLog.List()...)
-	return nil
-}
-
-func (s *stubAgui) Transcript(threadID string) []agui.Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]agui.Event(nil), s.events[threadID]...)
-}
-
-func (s *stubAgui) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
-	out := make(chan agui.Event)
-	close(out)
-	return out, nil
+	return chatagent.New(rt, "echo", chatagent.Options{
+		Path:   "/chat/:thread",
+		UserID: func(c *echo.Context) string { return "u1" },
+	})
 }
 
 func ExampleNew() {
-	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
+	h := exampleChat()
 	for _, r := range h.Resource() {
 		fmt.Println(r.Path)
 	}
@@ -66,9 +59,12 @@ func ExampleNew() {
 }
 
 func ExampleChat_Tag() {
-	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
+	h := exampleChat()
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/chat/abc", nil)
+	ec := e.NewContext(req, httptest.NewRecorder())
 	var b strings.Builder
-	if err := h.Tag("abc").Render(context.Background(), &b); err != nil {
+	if err := h.Tag(ec, "abc").Render(context.Background(), &b); err != nil {
 		panic(err)
 	}
 	fmt.Println(b.String()[:78])
@@ -77,7 +73,7 @@ func ExampleChat_Tag() {
 }
 
 func ExampleChat_Head() {
-	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
+	h := exampleChat()
 	var b strings.Builder
 	if err := h.Head().Render(context.Background(), &b); err != nil {
 		panic(err)
@@ -88,7 +84,7 @@ func ExampleChat_Head() {
 }
 
 func ExampleChat_StreamURL() {
-	h := chatagent.New(newStubAgui(), chatagent.Options{Path: "/chat/:thread"})
+	h := exampleChat()
 	fmt.Println(h.StreamURL("abc"))
 	// Output:
 	// abc/stream

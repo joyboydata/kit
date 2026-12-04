@@ -8,8 +8,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-
-	agui "github.com/joyboydata/kit/agui"
+	"github.com/labstack/echo/v5"
 )
 
 // TagOption configures one Tag placement. The thread ID is the only
@@ -50,15 +49,13 @@ func (c *Chat) tagMount(threadID string, opts []TagOption) Mount {
 // Tag renders one placement: a <chat-thread> carrying the thread,
 // prefix, theme, and relative src/stream/post URLs, with the current
 // thread HTML as its light-DOM children for pre-JS paint. Render it on
-// a page served from Options.Path so the relative URLs resolve.
-func (c *Chat) Tag(threadID string, opts ...TagOption) templ.Component {
+// a page served from Options.Path so the relative URLs resolve. It
+// takes the page request: the thread scope roots at its user, so
+// pre-JS paint reads the same thread the stream will converge on.
+func (c *Chat) Tag(ec *echo.Context, threadID string, opts ...TagOption) templ.Component {
 	m := c.tagMount(threadID, opts)
-	backend := c.backend
-	render := func(ctx context.Context, w io.Writer, m Mount, msgs []agui.Message) error {
-		return c.renderThread(m, msgs, false, RunState{Phase: PhaseIdle}, nil).Render(ctx, w)
-	}
+	view := c.threadView(ec, m)
 	return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
-		msgs := agui.Fold(backend.Transcript(m.ThreadID))
 		var b strings.Builder
 		b.WriteString(`<chat-thread thread="`)
 		b.WriteString(html.EscapeString(m.ThreadID))
@@ -78,7 +75,7 @@ func (c *Chat) Tag(threadID string, opts ...TagOption) templ.Component {
 		if _, err := io.WriteString(w, b.String()); err != nil {
 			return err
 		}
-		if err := render(ctx, w, m, msgs); err != nil {
+		if err := view.Render(ctx, w); err != nil {
 			return err
 		}
 		_, err := io.WriteString(w, `</chat-thread>`)

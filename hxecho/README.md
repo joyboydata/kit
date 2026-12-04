@@ -20,18 +20,18 @@ for _, a := range []hxecho.Application{dashboard, chat} {
 ```
 
 `Register` returns an error instead of registering anything when two
-routes claim the same method+path — on the Echo instance or twice in
-one App — because Echo would otherwise overwrite silently (last wins).
+routes claim the same method+path (on the Echo instance or twice in
+one App), because Echo would otherwise overwrite silently (last wins).
 
 ## Apps
 
 | Package | What it is |
 |---|---|
 | `rest` | Resource-centric handler abstraction: one URL, N `?view` representations, mutations (`SwapWith` / `RedirectTo` / `Hold`), and SSE streams with `Resolve` + debounce + terminal redirect. Layout, errors, and framing applied as framework policy; `Layout` takes the request so shells read per-request state. |
-| `chatagent` | Server-rendered `<chat-thread>` widget speaking `agui`: `SendInput` / `Transcript` / `Stream`. Same `Register(e)` seam, `Tag`/`Head` for mounting, `NewDemoAgui` for click-through trials with no backend. Composes `rest` internally. |
+| `chatagent` | Server-rendered `<chat-thread>` widget over one `adkruntime` thread per mount: `SendInput` / `Transcript` / `Subscribe` / `Snapshot`. Same `Register(e)` seam, `Tag`/`Head` for mounting. Composes `rest` internally. |
 
 Each package README covers its own mounting, routes, and wire
-shapes — this file is only the map. Shared rules: sub-paths are
+shapes. This file is only the map. Shared rules: sub-paths are
 always relative, unmatched paths stay app-owned (no framework
 catch-all), bytes skip layouts, `Register` refuses duplicate routes
 instead of shadowing them, and every app dumps its route table for

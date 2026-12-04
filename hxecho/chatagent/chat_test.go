@@ -3,14 +3,17 @@ package chatagent_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -18,200 +21,99 @@ import (
 
 	"github.com/a-h/templ"
 	"github.com/labstack/echo/v5"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
+	"github.com/joyboydata/kit/adkruntime"
 	"github.com/joyboydata/kit/agui"
 	"github.com/joyboydata/kit/hxecho/chatagent"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
-// memAgui is an Agui over an in-memory log: SendInput opens the
-// run and executes the stub runner async, Transcript reads the log,
-// Stream replays the snapshot first and then live events, closing at
-// the run terminal.
-type memAgui struct {
-	mu     sync.Mutex
-	events map[string][]agui.Event
-	subs   map[string]map[chan struct{}]struct{}
-	run    func(ctx context.Context, in agui.RunInput, em *agui.Emitter) error
+// scriptRun answers from the invocation's user text. Tests script it
+// with gates (blocking) or fixed outcomes (echo, fail); the runtime
+// owns the run lifecycle around it.
+func echoRun(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+	text := promptText(ictx.UserContent())
+	return func(yield func(*session.Event, error) bool) {
+		yield(textEvent(ictx, "echo", "echo: "+text), nil)
+	}
 }
 
-func newMemAgui(run func(ctx context.Context, in agui.RunInput, em *agui.Emitter) error) *memAgui {
-	return &memAgui{events: map[string][]agui.Event{}, subs: map[string]map[chan struct{}]struct{}{}, run: run}
+// failRun aborts the run with a model error.
+func failRun(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+	return func(yield func(*session.Event, error) bool) {
+		yield(nil, errors.New("model blew up"))
+	}
 }
 
-// seed appends history directly (test setup, bypasses SendInput).
-func (s *memAgui) seed(threadID string, e agui.Event) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e.ThreadID = threadID
-	e.Seq = int64(len(s.events[threadID])) + 1
-	s.events[threadID] = append(s.events[threadID], e)
-	for ch := range s.subs[threadID] {
-		select {
-		case ch <- struct{}{}:
-		default:
+// promptText concatenates the text parts of the invocation's user content.
+func promptText(c *genai.Content) string {
+	var b strings.Builder
+	if c == nil {
+		return ""
+	}
+	for _, p := range c.Parts {
+		if p != nil {
+			b.WriteString(p.Text)
 		}
 	}
+	return b.String()
 }
 
-func (s *memAgui) SendInput(ctx context.Context, in agui.RunInput) error {
-	runLog := agui.NewLog(in.ThreadID)
-	em := agui.NewEmitter(runLog)
-	if err := em.StartRun(in); err != nil {
-		return err
-	}
-	if err := em.StartText(in.Message.ID, "user"); err != nil {
-		return err
-	}
-	if err := em.WriteText(in.Message.ID, in.Message.Text); err != nil {
-		return err
-	}
-	if err := em.EndText(in.Message.ID); err != nil {
-		return err
-	}
-	sent := s.drain(in.ThreadID, runLog, 0)
-	go s.execute(ctx, in, em, runLog, sent)
-	return nil
+// textEvent wraps one model text chunk as a session event.
+func textEvent(ictx agent.InvocationContext, author, text string) *session.Event {
+	ev := session.NewEvent(ictx, ictx.InvocationID())
+	ev.Author = author
+	ev.Content = &genai.Content{Role: "model", Parts: []*genai.Part{{Text: text}}}
+	return ev
 }
 
-func (s *memAgui) Transcript(threadID string) []agui.Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]agui.Event(nil), s.events[threadID]...)
+// newTestRuntime builds a runtime around one stub agent. Every test
+// gets a fresh runtime, so threads never leak across rows.
+func newTestRuntime(t *testing.T, run func(agent.InvocationContext) iter.Seq2[*session.Event, error]) *adkruntime.Runtime {
+	t.Helper()
+	a, err := agent.New(agent.Config{Name: "script", Run: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := adkruntime.New(adkruntime.Config{AppName: "test", Agents: map[string]agent.Agent{"script": a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	return rt
 }
 
-func (s *memAgui) Stream(ctx context.Context, threadID string) (<-chan agui.Event, error) {
-	s.mu.Lock()
-	ch := make(chan struct{}, 8)
-	if s.subs[threadID] == nil {
-		s.subs[threadID] = map[chan struct{}]struct{}{}
-	}
-	s.subs[threadID][ch] = struct{}{}
-	snap := append([]agui.Event(nil), s.events[threadID]...)
-	s.mu.Unlock()
-
-	unsub := func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.subs[threadID], ch)
-	}
-	out := make(chan agui.Event, len(snap)+16)
-	for _, e := range snap {
-		out <- e
-	}
-	if isTerminal(snap) {
-		close(out)
-		unsub()
-		return out, nil
-	}
-	go func() {
-		defer close(out)
-		defer unsub()
-		sent := len(snap)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ch:
-				s.mu.Lock()
-				evs := s.events[threadID]
-				var fresh []agui.Event
-				if sent < len(evs) {
-					fresh = append([]agui.Event(nil), evs[sent:]...)
-					sent = len(evs)
-				}
-				term := isTerminal(evs)
-				s.mu.Unlock()
-				for _, e := range fresh {
-					select {
-					case out <- e:
-					case <-ctx.Done():
-						return
-					}
-				}
-				if term {
-					return
-				}
-			}
-		}
-	}()
-	return out, nil
+// scriptChat builds a runtime chat around one stub agent.
+func scriptChat(t *testing.T, run func(agent.InvocationContext) iter.Seq2[*session.Event, error]) *chatagent.Chat {
+	t.Helper()
+	return chatagent.New(newTestRuntime(t, run), "script", chatagent.Options{
+		Path:   "/chat/:thread",
+		UserID: func(c *echo.Context) string { return "u1" },
+	})
 }
 
-func isTerminal(evs []agui.Event) bool {
-	if len(evs) == 0 {
-		return false
+// seedTurn posts one user turn and waits for the assistant text, so
+// history tests converge exactly like a browser would.
+func seedTurn(t *testing.T, srv *httptest.Server, thread, text, want string) {
+	t.Helper()
+	if code, _ := postForm(t, srv, "/chat/"+thread+"/messages", url.Values{"text": {text}}, true); code != 200 {
+		t.Fatalf("seed POST status = %d", code)
 	}
-	last := evs[len(evs)-1].Type
-	return last == agui.EventRunFinished || last == agui.EventRunError
-}
-
-// execute runs the stub runner while forwarding its log, then drains.
-// A returned error becomes FailRun when the runner left the run open,
-// so every run ends terminal and the stream closes.
-func (s *memAgui) execute(ctx context.Context, in agui.RunInput, em *agui.Emitter, runLog *agui.Log, sent int) {
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		s.forward(in.ThreadID, runLog, done, sent)
-	}()
-	if err := s.run(ctx, in, em); err != nil {
-		_ = em.FailRun(err.Error(), "E_RUNNER")
-	}
-	close(done)
-	wg.Wait()
-}
-
-func (s *memAgui) drain(threadID string, runLog *agui.Log, sent int) int {
-	evs := runLog.List()
-	if sent > len(evs) {
-		sent = len(evs)
-	}
-	for _, e := range evs[sent:] {
-		s.seed(threadID, e)
-		sent++
-	}
-	return sent
-}
-
-func (s *memAgui) forward(threadID string, runLog *agui.Log, done <-chan struct{}, sent int) {
-	flush := func() {
-		sent = s.drain(threadID, runLog, sent)
-	}
-	t := time.NewTicker(20 * time.Millisecond)
-	defer t.Stop()
+	deadline := time.Now().Add(10 * time.Second)
 	for {
-		select {
-		case <-done:
-			flush()
+		_, _, body := get(t, srv, "/chat/"+thread+"?view=thread", true)
+		if strings.Contains(body, want) {
 			return
-		case <-t.C:
-			flush()
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("seed turn never converged:\n%s", body)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-}
-
-// echoRunner answers with one text turn naming the input.
-func echoRunner(_ context.Context, in agui.RunInput, em *agui.Emitter) error {
-	mid := "m-" + in.RunID
-	if err := em.StartText(mid, "assistant"); err != nil {
-		return err
-	}
-	if err := em.WriteText(mid, "echo: "+in.Message.Text); err != nil {
-		return err
-	}
-	if err := em.EndText(mid); err != nil {
-		return err
-	}
-	return em.FinishRun(nil, "stub")
-}
-
-// failRunner closes the run as failed.
-func failRunner(_ context.Context, in agui.RunInput, em *agui.Emitter) error {
-	return em.FailRun("model blew up", "E_MODEL")
 }
 
 // renderHTML renders a component to a string.
@@ -331,7 +233,7 @@ func mustContain(t *testing.T, body, want string) {
 }
 
 func TestServeContract(t *testing.T) {
-	h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread"})
+	h := scriptChat(t, echoRun)
 	srv := serve(t, h)
 
 	t.Run("thread fragment is embed-only HTML", func(t *testing.T) {
@@ -398,7 +300,10 @@ func TestServeContract(t *testing.T) {
 	})
 
 	t.Run("tag URLs resolve on the resource", func(t *testing.T) {
-		tag := renderHTML(t, h.Tag("t1"))
+		e := echo.New()
+		req := httptest.NewRequest(http.MethodGet, "/chat/t1", nil)
+		ec := e.NewContext(req, httptest.NewRecorder())
+		tag := renderHTML(t, h.Tag(ec, "t1"))
 		mustContain(t, tag, `<chat-thread thread="t1" prefix="t1"`)
 		mustContain(t, tag, `src="?view=thread" stream="t1/stream" post="t1/messages"`)
 		base, _ := url.Parse(srv.URL + "/chat/t1")
@@ -452,7 +357,7 @@ func mustParseURL(t *testing.T, s string) *url.URL {
 func TestMutations(t *testing.T) {
 	t.Run("post returns hold for both callers", func(t *testing.T) {
 		for _, htmx := range []bool{true, false} {
-			h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread"})
+			h := scriptChat(t, echoRun)
 			srv := serve(t, h)
 			code, body := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, htmx)
 			want := 200
@@ -469,7 +374,7 @@ func TestMutations(t *testing.T) {
 	})
 
 	t.Run("empty text is a 400 naming the field", func(t *testing.T) {
-		h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread"})
+		h := scriptChat(t, echoRun)
 		srv := serve(t, h)
 		code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"  "}}, true)
 		if code != 400 {
@@ -481,12 +386,19 @@ func TestMutations(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		var once sync.Once
-		blocking := func(_ context.Context, in agui.RunInput, em *agui.Emitter) error {
-			once.Do(func() { close(started) })
-			<-release
-			return echoRunner(context.Background(), in, em)
+		blocking := func(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+			text := promptText(ictx.UserContent())
+			return func(yield func(*session.Event, error) bool) {
+				once.Do(func() { close(started) })
+				select {
+				case <-release:
+				case <-ictx.Done():
+					return
+				}
+				yield(textEvent(ictx, "echo", "echo: "+text), nil)
+			}
 		}
-		h := chatagent.New(newMemAgui(blocking), chatagent.Options{Path: "/chat/:thread"})
+		h := scriptChat(t, blocking)
 		srv := serve(t, h)
 
 		code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true)
@@ -512,7 +424,7 @@ func TestMutations(t *testing.T) {
 	})
 
 	t.Run("failed run renders error with retry", func(t *testing.T) {
-		h := chatagent.New(newMemAgui(failRunner), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, failRun)
 		srv := serve(t, h)
 		code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true)
 		if code != 200 {
@@ -521,7 +433,7 @@ func TestMutations(t *testing.T) {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			_, _, body := get(t, srv, "/chat/t1?view=thread", true)
-			if strings.Contains(body, `role="alert"`) && strings.Contains(body, `model blew up (E_MODEL)`) {
+			if strings.Contains(body, `role="alert"`) && strings.Contains(body, `model blew up`) {
 				mustContain(t, body, `name="parent_run"`)
 				mustContain(t, body, `>Retry<`)
 				return
@@ -595,47 +507,11 @@ func collectFrames(t *testing.T, ch <-chan sseFrame, timeout time.Duration, want
 	}
 }
 
-// seedHistory writes one finished user/assistant turn into the store.
-func seedHistory(t *testing.T, s *memAgui, thread string) {
-	t.Helper()
-	l := agui.NewLog(thread)
-	em := agui.NewEmitter(l)
-	in := agui.RunInput{ThreadID: thread, RunID: "r0", Message: agui.Message{ID: "m0", Role: "user", Text: "hey"}}
-	if err := em.StartRun(in); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.StartText("m0", "user"); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.WriteText("m0", "hey"); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.EndText("m0"); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.StartText("m1", "assistant"); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.WriteText("m1", "hello back"); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.EndText("m1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := em.FinishRun(nil, "stub"); err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range l.List() {
-		s.seed(thread, e)
-	}
-}
-
 func TestStreams(t *testing.T) {
 	t.Run("replay converges on connect", func(t *testing.T) {
-		s := newMemAgui(echoRunner)
-		seedHistory(t, s, "t1")
-		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, echoRun)
 		srv := serve(t, h)
+		seedTurn(t, srv, "t1", "hey", "echo: hey")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		frames := make(chan sseFrame, 16)
@@ -643,17 +519,24 @@ func TestStreams(t *testing.T) {
 		got := collectFrames(t, frames, 5*time.Second, func(f sseFrame) bool {
 			return f.event == "t1-n1-messages"
 		})
-		mustContain(t, got.data, "hello back")
+		mustContain(t, got.data, "echo: hey")
 	})
 
 	t.Run("emit pushes new content", func(t *testing.T) {
 		release := make(chan struct{})
 		var once sync.Once
-		blocking := func(_ context.Context, in agui.RunInput, em *agui.Emitter) error {
-			<-release
-			return echoRunner(context.Background(), in, em)
+		blocking := func(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+			text := promptText(ictx.UserContent())
+			return func(yield func(*session.Event, error) bool) {
+				select {
+				case <-release:
+				case <-ictx.Done():
+					return
+				}
+				yield(textEvent(ictx, "echo", "echo: "+text), nil)
+			}
 		}
-		h := chatagent.New(newMemAgui(blocking), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, blocking)
 		srv := serve(t, h)
 		if code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true); code != 200 {
 			t.Fatalf("code = %d", code)
@@ -675,30 +558,40 @@ func TestStreams(t *testing.T) {
 		collectFrames(t, frames, 5*time.Second, func(f sseFrame) bool { return f.event == "redirect" })
 	})
 
-	t.Run("dedup suppresses identical frames", func(t *testing.T) {
+	t.Run("quiet open runs emit no duplicate frames", func(t *testing.T) {
 		release := make(chan struct{})
-		blocking := func(_ context.Context, in agui.RunInput, em *agui.Emitter) error {
-			<-release
-			return echoRunner(context.Background(), in, em)
+		defer close(release) // run stays open for the whole row
+		started := make(chan struct{})
+		var once sync.Once
+		blocking := func(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+			text := promptText(ictx.UserContent())
+			return func(yield func(*session.Event, error) bool) {
+				once.Do(func() { close(started) })
+				select {
+				case <-release:
+				case <-ictx.Done():
+					return
+				}
+				yield(textEvent(ictx, "echo", "echo: "+text), nil)
+			}
 		}
-		s := newMemAgui(blocking)
-		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, blocking)
 		srv := serve(t, h)
 		if code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true); code != 200 {
 			t.Fatalf("code = %d", code)
 		}
+		<-started
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer close(release) // run stays open for the whole row
 		frames := make(chan sseFrame, 64)
 		openSSE(t, srv, "/chat/t1/stream?hxchatns=n1", frames, ctx)
 		// Drain the replay: one frame per region.
 		for _, want := range []string{"t1-n1-messages", "t1-n1-composer", "t1-n1-status", "t1-n1-error"} {
 			collectFrames(t, frames, 5*time.Second, func(f sseFrame) bool { return f.event == want })
 		}
-		// A notify with no visible change (step frames fold to nothing)
-		// must not produce a duplicate frame.
-		s.seed("t1", agui.Event{Type: agui.EventStepStarted, RunID: "r-nope", StepName: "s1"})
+		// No new events land while the run stays open: identical frames
+		// must not re-fire. (Wake-gated streams only re-resolve on
+		// thread events, so this also guards against spurious wakes.)
 		select {
 		case f := <-frames:
 			t.Fatalf("duplicate frame streamed: %v", f)
@@ -707,7 +600,7 @@ func TestStreams(t *testing.T) {
 	})
 
 	t.Run("terminal closes after the run", func(t *testing.T) {
-		h := chatagent.New(newMemAgui(echoRunner), chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, echoRun)
 		srv := serve(t, h)
 		if code, _ := postForm(t, srv, "/chat/t1/messages", url.Values{"text": {"hi"}}, true); code != 200 {
 			t.Fatalf("code = %d", code)
@@ -745,10 +638,9 @@ func TestStreams(t *testing.T) {
 	})
 
 	t.Run("connection prefix overrides the thread default", func(t *testing.T) {
-		s := newMemAgui(echoRunner)
-		seedHistory(t, s, "t1")
-		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, echoRun)
 		srv := serve(t, h)
+		seedTurn(t, srv, "t1", "hey", "echo: hey")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		frames := make(chan sseFrame, 16)
@@ -762,10 +654,9 @@ func TestStreams(t *testing.T) {
 	})
 
 	t.Run("ns isolates frame names", func(t *testing.T) {
-		s := newMemAgui(echoRunner)
-		seedHistory(t, s, "t1")
-		h := chatagent.New(s, chatagent.Options{Path: "/chat/:thread", Tick: 10 * time.Millisecond})
+		h := scriptChat(t, echoRun)
 		srv := serve(t, h)
+		seedTurn(t, srv, "t1", "hey", "echo: hey")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		a := make(chan sseFrame, 16)
@@ -781,26 +672,30 @@ func TestStreams(t *testing.T) {
 }
 
 func TestSlotOverride(t *testing.T) {
-	sCustom, sStock := newMemAgui(echoRunner), newMemAgui(echoRunner)
-	seedHistory(t, sCustom, "abc")
-	seedHistory(t, sStock, "abc")
-	decorated := chatagent.New(sCustom, chatagent.Options{
-		Path: "/chat/:thread",
-		RenderMessage: func(m chatagent.Mount, msg agui.Message) templ.Component {
-			inner := chatagent.DefaultMessageView(m, msg)
-			return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
-				if _, err := io.WriteString(w, `<section class="wrap">`); err != nil {
-					return err
-				}
-				if err := inner.Render(ctx, w); err != nil {
-					return err
-				}
-				_, err := io.WriteString(w, `</section>`)
+	decorate := func(m chatagent.Mount, msg agui.Message) templ.Component {
+		inner := chatagent.DefaultMessageView(m, msg)
+		return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
+			if _, err := io.WriteString(w, `<section class="wrap">`); err != nil {
 				return err
-			})
-		},
-	})
-	stock := chatagent.New(sStock, chatagent.Options{Path: "/chat/:thread"})
+			}
+			if err := inner.Render(ctx, w); err != nil {
+				return err
+			}
+			_, err := io.WriteString(w, `</section>`)
+			return err
+		})
+	}
+	stockOpts := chatagent.Options{
+		Path:   "/chat/:thread",
+		UserID: func(c *echo.Context) string { return "u1" },
+	}
+	customOpts := stockOpts
+	customOpts.RenderMessage = decorate
+	decorated := chatagent.New(newTestRuntime(t, echoRun), "script", customOpts)
+	stock := chatagent.New(newTestRuntime(t, echoRun), "script", stockOpts)
+	srvCustom, srvStock := serve(t, decorated), serve(t, stock)
+	seedTurn(t, srvCustom, "abc", "hi", "echo: hi")
+	seedTurn(t, srvStock, "abc", "hi", "echo: hi")
 
 	m := fixtureMount()
 	// Thread render goes through the override: every message wrapped.
@@ -811,10 +706,11 @@ func TestSlotOverride(t *testing.T) {
 		t.Fatal("stock thread contains the decorator")
 	}
 	// Stock regions unchanged: removing the wrapper tags must recover
-	// the stock thread byte-for-byte (empty store, so regions are empty
-	// shells and the composer/status/error slots are stock).
-	unwrapped := strings.ReplaceAll(threadCustom, `<section class="wrap">`, "")
-	unwrapped = strings.ReplaceAll(unwrapped, `</section>`, "")
+	// the stock thread. Both threads hold the same turns, but chat IDs
+	// are minted per post, so IDs normalize out before comparing.
+	scrub := regexp.MustCompile(` data-(message-id|run-id)="[^"]*"`)
+	unwrapped := scrub.ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(threadCustom, `<section class="wrap">`, ""), `</section>`, ""), "")
+	threadStock = scrub.ReplaceAllString(threadStock, "")
 	if strings.Contains(threadStock, `<section`) {
 		t.Fatal("stock thread contains section markup")
 	}

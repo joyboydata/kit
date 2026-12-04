@@ -3,7 +3,7 @@
 `agui` is the shared language between agent runners, stores, and widgets
 in server-rendered Go apps: plain types plus an in-process event log that
 validates what goes in and derives what to show. No transport, no
-framework, no agent runtime — just the protocol core every piece speaks.
+framework, no agent runtime: just the protocol core every piece speaks.
 
 The runner appends events to a `Log`, the handler folds the log to
 `[]Message` and renders it, the stream replays the same log. ADK mapping
@@ -15,7 +15,7 @@ Follows the [AG-UI 1.0 spec](https://docs.ag-ui.com/spec/1.0/index.md) for the e
 [streaming / snapshot-delta / interrupt-resume](https://docs.ag-ui.com/spec/1.0/basic/patterns/index.md),
 [8 event families](https://docs.ag-ui.com/spec/1.0/events/index.md).
 It differs in one deliberate way: the spec transfers events across the
-wire; this library does not implement wire transfer — events stay
+wire; this library does not implement wire transfer. Events stay
 in-process, and only rendered UI leaves the server.
 
 ## Events and concepts
@@ -41,7 +41,7 @@ Concepts: [run input](https://docs.ag-ui.com/spec/1.0/basic/run-input.md) (one m
 ## Order, lifecycle, hierarchy
 
 A stream carries one or more runs. It MUST begin with `RUN_STARTED` (or
-`RUN_ERROR` when the run fails before opening) — anything else first is a
+`RUN_ERROR` when the run fails before opening), anything else first is a
 protocol violation. A run closes with exactly one terminal:
 `RUN_FINISHED` (success / interrupt / cancelled) or `RUN_ERROR`. The next
 run opens with a fresh `RUN_STARTED`; terminals never reopen. Full rules:
@@ -51,7 +51,7 @@ run opens with a fresh `RUN_STARTED`; terminals never reopen. Full rules:
 RUN_STARTED → (steps | messages | tools | reasoning | state | activity | subagents)* → RUN_FINISHED | RUN_ERROR
 ```
 
-Inside a run, streaming families open, extend, and close in order — one
+Inside a run, streaming families open, extend, and close in order: one
 `START` opens an item, `CONTENT`/`ARGS` deltas extend it, one `END` closes
 it (`CHUNK` compresses the three). Content before `START`, after `END`,
 or outside an open run is rejected; a second terminal for one run is
@@ -62,7 +62,7 @@ Hierarchy: a run owns steps and messages; a message owns its tool calls
 result together); reasoning and activity hang off the message sequence;
 subagent work carries `subagentRunId` per invocation, nested via
 `parentSubagentRunId`, interleaved freely. A run MUST NOT finish with an
-open message, call, step, or invocation — close inner items before the
+open message, call, step, or invocation. Close inner items before the
 terminal. `RUN_ERROR` abandons everything still open. `TOOL_CALL_RESULT`
 is standalone: it answers a call without reopening it.
 

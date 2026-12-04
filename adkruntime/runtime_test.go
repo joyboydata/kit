@@ -2,11 +2,13 @@ package adkruntime
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"testing"
 	"time"
 
 	"github.com/joyboydata/kit/agui"
+	"github.com/joyboydata/kit/scope"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
@@ -50,6 +52,10 @@ func testRuntime(t *testing.T) *Runtime {
 	return rt
 }
 
+func echoScope(agent, user string) scope.Scope {
+	return scope.ForUser(user).Enter(scope.KeyAgent, agent)
+}
+
 func waitTerminal(t *testing.T, th Thread) Snapshot {
 	t.Helper()
 	for i := 0; i < 200; i++ {
@@ -69,12 +75,15 @@ func waitTerminal(t *testing.T, th Thread) Snapshot {
 func TestSendInputRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	rt := testRuntime(t)
-	th, err := rt.CreateThread(ctx, "echo", "u1")
+	th, err := rt.CreateThread(ctx, echoScope("echo", "u1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if th.AgentName() != "echo" {
 		t.Fatalf("agent=%q", th.AgentName())
+	}
+	if got := th.Scope().String(); got == "" {
+		t.Fatal("empty scope")
 	}
 	runID, err := th.SendInput(ctx, agui.RunInput{
 		Message: agui.Message{Role: "user", Text: "hello"},
@@ -96,7 +105,7 @@ func TestSendInputRoundTrip(t *testing.T) {
 	if len(transcript) == 0 {
 		t.Fatal("empty transcript")
 	}
-	reopened, err := rt.OpenThread(ctx, "echo", "u1", th.ID())
+	reopened, err := rt.OpenThread(ctx, th.Scope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,13 +114,25 @@ func TestSendInputRoundTrip(t *testing.T) {
 	}
 }
 
-func TestUnknownAgentFailsClosed(t *testing.T) {
+func TestScopeValidation(t *testing.T) {
 	ctx := context.Background()
 	rt := testRuntime(t)
-	if _, err := rt.CreateThread(ctx, "missing", "u1"); err == nil {
-		t.Fatal("expected error")
+	if _, err := rt.CreateThread(ctx, scope.ForUser("u1")); err == nil {
+		t.Fatal("create without agent should fail")
 	}
-	if _, err := rt.OpenThread(ctx, "echo", "u1", "missing"); err == nil {
+	otherApp := scope.ForUser("u1").Enter(scope.KeyApp, "other").Enter(scope.KeyAgent, "echo")
+	if _, err := rt.CreateThread(ctx, otherApp); err == nil {
+		t.Fatal("create with wrong app should fail")
+	}
+	th, err := rt.CreateThread(ctx, echoScope("echo", "u1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongAgent := scope.ForUser("u1").Enter(scope.KeyAgent, "other").Enter(scope.KeySession, th.ID())
+	if _, err := rt.OpenThread(ctx, wrongAgent); err == nil {
+		t.Fatal("open with wrong agent should fail")
+	}
+	if _, err := rt.OpenThread(ctx, scope.ForUser("u1").Enter(scope.KeyAgent, "missing").Enter(scope.KeySession, "nope")); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -119,11 +140,11 @@ func TestUnknownAgentFailsClosed(t *testing.T) {
 func TestThreadsAreAgentIsolated(t *testing.T) {
 	ctx := context.Background()
 	rt := testRuntime(t)
-	a, err := rt.CreateThread(ctx, "echo", "u1")
+	a, err := rt.CreateThread(ctx, echoScope("echo", "u1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := rt.CreateThread(ctx, "other", "u1")
+	b, err := rt.CreateThread(ctx, echoScope("other", "u1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +164,7 @@ func TestThreadsAreAgentIsolated(t *testing.T) {
 func TestRuntimeResumeEmpty(t *testing.T) {
 	ctx := context.Background()
 	rt := testRuntime(t)
-	if _, err := rt.CreateThread(ctx, "echo", "u1"); err != nil {
+	if _, err := rt.CreateThread(ctx, echoScope("echo", "u1")); err != nil {
 		t.Fatal(err)
 	}
 	out, err := rt.Resume(ctx)
@@ -188,34 +209,14 @@ func TestOverlapRejected(t *testing.T) {
 	}
 	defer rt.Close()
 	defer close(release)
-	th, err := rt.CreateThread(ctx, "block", "u1")
+	th, err := rt.CreateThread(ctx, scope.ForUser("u1").Enter(scope.KeyAgent, "block"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := th.SendInput(ctx, agui.RunInput{Message: agui.Message{Role: "user", Text: "one"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := th.SendInput(ctx, agui.RunInput{Message: agui.Message{Role: "user", Text: "two"}}); err == nil {
-		t.Fatal("expected ErrBusy")
-	} else {
-		// errors.Is unwraps the %w chain
-		found := false
-		for e := err; e != nil; e = unwrap(e) {
-			if e == ErrBusy {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("expected ErrBusy, got %v", err)
-		}
+	if _, err := th.SendInput(ctx, agui.RunInput{Message: agui.Message{Role: "user", Text: "two"}}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("expected ErrBusy, got %v", err)
 	}
-}
-
-func unwrap(err error) error {
-	type causer interface{ Unwrap() error }
-	if e, ok := err.(causer); ok {
-		return e.Unwrap()
-	}
-	return nil
 }

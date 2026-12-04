@@ -1,15 +1,15 @@
-# hxchat browser cases — agent-executed, driver-gated, same seeds as the
+# hxchat browser cases: agent-executed, driver-gated, same seeds as the
 # serve harness (hxecho/chatagent/example/serve). Programmatic gates live in Go
 # (hxecho/chatagent/chat_test.go: serve contract, mutations, streams, goldens);
 # these rows prove user-observable behavior in a real headless browser
-# with JavaScript enabled — never curl, never a raw HTTP client.
+# with JavaScript enabled (never curl, never a raw HTTP client).
 #
 # RUNNER CONTRACT (the executor is an agent with browser tools):
-# - Boot: `go run ./hxecho/chatagent/example/serve` from the kit root — prints the
+# - Boot: `go run ./hxecho/chatagent/example/serve` from the kit root: prints the
 #   base URL on stdout; drive that. Ctrl-C tears it down.
 # - Reseed before each row: PUT /_control/state {"scenario":"<seed>"}.
 #   Seeds are deterministic: "empty" (no events), "history" (one
-#   finished turn on t1: "hey"/"hello back"), "failed" (history plus a
+#   finished turn on t1: "hey"/"echo: hey"), "failed" (history plus a
 #   RUN_ERROR terminal on t1). Page URLs name the thread: /chat/t1.
 # - Scripted runner (behavior by composer text): "fail" fails the run,
 #   "slow ..." streams "one two three" over ~1s, anything else echoes
@@ -48,7 +48,7 @@
         - click: 'chat-thread [data-chat-retry] button'
         - assertVisible: { sel: 'chat-thread [data-chat-region="messages"]', within: 5s }
         - assertNoNavigation: {}
-      expect: the run fails into role=alert with "model blew up (E_MODEL)" and a Retry button; retry posts a new run (parent_run set) that succeeds to "echo: Retry" and the composer unlocks.
+      expect: the run fails into role=alert with "model blew up" and a Retry button; retry posts a new run (parent_run set) that succeeds to "echo: Retry" and the composer unlocks.
 
 - group: robustness          # browser-only breakage
   cases:

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,12 +14,19 @@ import (
 )
 
 func main() {
-	store := demo.NewMemStore()
-	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(mount,
-		sandbox.WithSeeds(seeds, ""),
+	d, err := demo.New()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "demo:", err)
+		os.Exit(1)
+	}
+	env, err := sandbox.Start(d.Mount,
+		sandbox.WithSeeds(d.Seeds, ""),
 		sandbox.WithDumpStateFn(func() any {
-			return map[string]int{"t1": len(store.List("t1"))}
+			n, derr := d.MessageCount(context.Background(), "t1")
+			if derr != nil {
+				return map[string]string{"t1": derr.Error()}
+			}
+			return map[string]int{"t1": n}
 		}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sandbox:", err)

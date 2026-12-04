@@ -66,9 +66,12 @@ func DefaultComposerView(m Mount, locked bool) templ.Component {
 		var b strings.Builder
 		b.WriteString(`<form class="hxchat-composer" data-chat-composer method="post" action="`)
 		b.WriteString(html.EscapeString(postAction(m)))
-		b.WriteString(`">`)
-		b.WriteString(`<textarea name="text" rows="2" placeholder="Write a message...`)
-		b.WriteString(`"`)
+		b.WriteString(`"><label class="hxchat-sr-only" for="`)
+		b.WriteString(html.EscapeString(m.Prefix + "-composer-input"))
+		b.WriteString(`">Message</label>`)
+		b.WriteString(`<textarea id="`)
+		b.WriteString(html.EscapeString(m.Prefix + "-composer-input"))
+		b.WriteString(`" name="text" rows="2" placeholder="Write a message...`)
 		if locked {
 			b.WriteString(` disabled aria-disabled="true"`)
 		}
@@ -217,6 +220,7 @@ func renderThread(s slots, m Mount, msgs []agui.Message, locked bool, st RunStat
 }
 
 // messagesRegion wraps the folded messages in their swappable container.
+// An empty thread renders an explicit empty state, never a blank region.
 func messagesRegion(id string, m Mount, msgs []agui.Message, render func(Mount, agui.Message) templ.Component) templ.Component {
 	return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
 		var b strings.Builder
@@ -228,6 +232,11 @@ func messagesRegion(id string, m Mount, msgs []agui.Message, render func(Mount, 
 		}
 		for _, msg := range msgs {
 			if err := render(m, msg).Render(ctx, w); err != nil {
+				return err
+			}
+		}
+		if len(msgs) == 0 {
+			if _, err := io.WriteString(w, `<div class="hxchat-empty">No messages yet. Say hello below.</div>`); err != nil {
 				return err
 			}
 		}

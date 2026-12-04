@@ -1,6 +1,7 @@
 package example_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,12 +17,18 @@ import (
 // one mount renders one chat-thread, ?two=1 renders two, seeds converge,
 // and a full turn posts through the serve mount.
 func TestServeWiring(t *testing.T) {
-	store := demo.NewMemStore()
-	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(mount,
-		sandbox.WithSeeds(seeds, ""),
+	d, err := demo.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := sandbox.Start(d.Mount,
+		sandbox.WithSeeds(d.Seeds, ""),
 		sandbox.WithDumpStateFn(func() any {
-			return map[string]int{"t1": len(store.List("t1"))}
+			n, derr := d.MessageCount(context.Background(), "t1")
+			if derr != nil {
+				return map[string]string{"t1": derr.Error()}
+			}
+			return map[string]int{"t1": n}
 		}))
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +59,7 @@ func TestServeWiring(t *testing.T) {
 	if got := strings.Count(body, "<chat-thread "); got != 1 {
 		t.Fatalf("threads = %d, want 1", got)
 	}
-	if !strings.Contains(body, "hello back") {
+	if !strings.Contains(body, "echo: hey") {
 		t.Fatal("history seed missing from page")
 	}
 	if !strings.Contains(body, `/hxchat/element.js`) {
@@ -74,7 +81,7 @@ func TestServeWiring(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("empty code = %d", code)
 	}
-	if strings.Contains(body, "hello back") {
+	if strings.Contains(body, "echo: hey") {
 		t.Fatal("empty seed leaks history")
 	}
 
@@ -115,9 +122,11 @@ func TestServeWiring(t *testing.T) {
 
 // TestFailedSeed renders the error region with a retry affordance.
 func TestFailedSeed(t *testing.T) {
-	store := demo.NewMemStore()
-	mount, seeds := demo.Build(store)
-	env, err := sandbox.Start(mount, sandbox.WithSeeds(seeds, ""))
+	d, err := demo.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := sandbox.Start(d.Mount, sandbox.WithSeeds(d.Seeds, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
