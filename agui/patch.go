@@ -11,7 +11,7 @@ import (
 // ApplyJSONPatch applies RFC 6902 operations atomically: any failed operation
 // rolls the whole patch back. Unknown ops are skipped (reported by index);
 // malformed patches (not an array, missing op/path) are fatal.
-func ApplyJSONPatch(state any, patch any) (next any, skipped []int, err error) {
+func ApplyJSONPatch(state, patch any) (next any, skipped []int, err error) {
 	ops, err := normalizePatch(patch)
 	if err != nil {
 		return state, nil, err
@@ -25,7 +25,7 @@ func ApplyJSONPatch(state any, patch any) (next any, skipped []int, err error) {
 		case "":
 			return state, skipped, fmt.Errorf("agui: patch op %d requires op", i)
 		default:
-			skipped = append(skipped, i) // unrecognised union member: strip
+			skipped = append(skipped, i) // unrecognized union member: strip
 			continue
 		}
 		if !hasPath {

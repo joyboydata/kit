@@ -341,9 +341,9 @@ func (c *Chat) serveMessages(ctx *echo.Context) (templ.Component, error) {
 // watch bridges the backend event stream to rest's wakeup seam: every
 // streamed event wakes the stream, which re-folds the transcript.
 // Unsubscribing ends the bridge; the request context ends the stream.
-func (c *Chat) watch(ctx *echo.Context) (<-chan struct{}, func()) {
-	wake := make(chan struct{}, 1)
-	streamCtx, cancel := context.WithCancel(ctx.Request().Context())
+func (c *Chat) watch(ctx *echo.Context) (wake <-chan struct{}, cancel func()) {
+	wakeCh := make(chan struct{}, 1)
+	streamCtx, cancelFn := context.WithCancel(ctx.Request().Context())
 	if th, err := c.rtThread(ctx, c.threadID(ctx)); err == nil {
 		go func() {
 			ch, stop := th.Subscribe(streamCtx, 0)
@@ -357,14 +357,14 @@ func (c *Chat) watch(ctx *echo.Context) (<-chan struct{}, func()) {
 						return
 					}
 					select {
-					case wake <- struct{}{}:
+					case wakeCh <- struct{}{}:
 					default:
 					}
 				}
 			}
 		}()
 	}
-	return wake, cancel
+	return wakeCh, cancelFn
 }
 
 // resolve folds the thread into one frame per region. Frame names carry

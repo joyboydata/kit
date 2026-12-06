@@ -13,6 +13,7 @@ package rest
 // RouteNotFound coexists with registered resources.
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,7 +24,9 @@ import (
 
 func TestRegisterAddsNoCatchAll(t *testing.T) {
 	e := echo.New()
-	testApp().Register(e)
+	if err := testApp().Register(e); err != nil {
+		t.Fatal(err)
+	}
 	for _, r := range e.Router().Routes() {
 		if strings.Contains(r.Path, "/*") {
 			t.Fatalf("v2 must not register a catch-all; found %s %s", r.Method, r.Path)
@@ -34,13 +37,15 @@ func TestRegisterAddsNoCatchAll(t *testing.T) {
 // The documented escape hatch: app sets RouteNotFound last, after Register.
 func TestRouteNotFoundEscapeHatchCoexists(t *testing.T) {
 	e := echo.New()
-	testApp().Register(e)
+	if err := testApp().Register(e); err != nil {
+		t.Fatal(err)
+	}
 	e.RouteNotFound("/*", func(c *echo.Context) error {
 		return c.HTML(http.StatusNotFound, "<main>branded 404</main>")
 	})
 
 	get := func(target string, htmx bool) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, http.NoBody)
 		if htmx {
 			req.Header.Set("HX-Request", "true")
 		}
@@ -64,7 +69,7 @@ func TestRouteNotFoundEscapeHatchCoexists(t *testing.T) {
 // Unknown views and embed-only direct visits stay framework 404s rendered
 // through writeError (alert fragment), independent of any app catch-all.
 func TestResource404sUseErrorPolicy(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps?view=bogus", false)
+	rec := serve(t, testApp(), http.MethodGet, "/apps?view=bogus", false)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}

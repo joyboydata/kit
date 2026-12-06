@@ -1,0 +1,62 @@
+version: "2"
+
+# Lint gate, adapted from apliq's .golangci.yml. `standard` pins the
+# default set (errcheck, govet, ineffassign, staticcheck, unused) so a
+# tool upgrade can't silently change what CI enforces.
+#
+# Deltas from apliq, all deliberate:
+# - forbidigo dropped: kit's mains are example/serve CLIs and codegen
+#   tools whose stdout is the interface; no slog convention to protect.
+# - apliq's nilerr path exclusions dropped: no equivalent call sites in
+#   kit (nilerr currently reports zero).
+linters:
+  default: standard
+  enable:
+    # Correctness
+    - bodyclose   # HTTP response bodies are closed on every path
+    - errorlint   # Go 1.13 error wrapping: %w, errors.Is/As
+    - exhaustive  # every enum constant handled in a switch
+    - nilerr      # don't return nil after checking err != nil
+    - noctx       # outbound requests must carry a context
+    # Convention
+    - nolintlint  # //nolint must be specific and explained
+    # Hygiene
+    - gocritic
+    - misspell
+    - unparam
+
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+      disabled-checks:
+        # Resource types are intentionally passed by value (immutable pure
+        # data); switching to pointers is a design change, not a lint fix.
+        - hugeParam
+
+    misspell:
+      locale: US
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+
+  exclusions:
+    generated: lax
+    rules:
+      # Tests may take params solely for readability/table shape.
+      - path: '_test\.go'
+        linters:
+          - unparam
+
+# Report every occurrence; the defaults cap repeats at 3, which hides
+# duplicated problems behind the first three.
+issues:
+  max-same-issues: 0
+  max-issues-per-linter: 0

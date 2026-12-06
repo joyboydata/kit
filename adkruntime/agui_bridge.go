@@ -77,8 +77,9 @@ func buildEvents(threadID string, evs []*session.Event) []agui.Event {
 		if err := em.StartRun(agui.RunInput{ThreadID: threadID, RunID: t.runID}); err != nil {
 			continue
 		}
-		for _, e := range ADKEvents(threadID, t.runID, msgs) {
-			_, _ = l.Append(e)
+		evs := ADKEvents(threadID, t.runID, msgs)
+		for i := range evs {
+			_, _ = l.Append(evs[i])
 		}
 		if t.end < 0 {
 			continue

@@ -131,7 +131,7 @@ func TestMessagesSnapshot(t *testing.T) {
 	})
 
 	t.Run("activity and reasoning survive", func(t *testing.T) {
-		withExtras := append(seed,
+		withExtras := append(append([]Event(nil), seed...),
 			Event{Type: EventActivitySnapshot, MessageID: "a-1", ActivityType: "search", Content: map[string]any{"p": 1}},
 			Event{Type: EventReasoningMessageStart, MessageID: "r-1"},
 			Event{Type: EventReasoningMessageContent, MessageID: "r-1", Delta: "hmm"},
@@ -145,7 +145,7 @@ func TestMessagesSnapshot(t *testing.T) {
 	})
 
 	t.Run("self-revoking roles", func(t *testing.T) {
-		withExtras := append(seed,
+		withExtras := append(append([]Event(nil), seed...),
 			Event{Type: EventActivitySnapshot, MessageID: "a-1", ActivityType: "search", Content: map[string]any{"p": 1}},
 		)
 		msgs := Fold(append(withExtras, Event{

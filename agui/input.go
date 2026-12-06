@@ -6,7 +6,7 @@ import "fmt"
 const (
 	OutcomeSuccess   = "success"
 	OutcomeInterrupt = "interrupt"
-	OutcomeCancelled = "cancelled"
+	OutcomeCancelled = "cancelled" //nolint:misspell // protocol outcome value; spelling frozen for stored logs
 	OutcomeSuspended = "suspended" // subagent invocations only
 )
 
@@ -103,11 +103,12 @@ type RunEnd struct {
 // (which never travel to the producer) with unusable parts dropped.
 func (in RunInput) StrippedMessages() []Message {
 	out := make([]Message, 0, len(in.Messages))
-	for _, m := range in.Messages {
+	for i := range in.Messages {
+		m := &in.Messages[i]
 		if m.Role == "activity" {
 			continue
 		}
-		kept := m
+		kept := *m
 		if len(m.Parts) > 0 {
 			kept.Parts = nil
 			for _, p := range m.Parts {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -113,7 +114,7 @@ func main() {
 	// Generate markdown
 	md := generateMarkdown(calls)
 
-	if err := os.WriteFile(*out, []byte(md), 0644); err != nil {
+	if err := os.WriteFile(*out, []byte(md), 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "write %s: %v\n", *out, err)
 		os.Exit(1)
 	}
@@ -141,7 +142,7 @@ func main() {
 // resolvePkgDir runs `go list -json -find <pkg>` and returns the directory
 // of the package. Works with go.work, replace directives, and the module cache.
 func resolvePkgDir(pkg string) (string, error) {
-	cmd := exec.Command("go", "list", "-json", "-find", pkg)
+	cmd := exec.CommandContext(context.Background(), "go", "list", "-json", "-find", pkg)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -199,7 +200,7 @@ func extractCalls(fset *token.FileSet, f *ast.File, fpath string) []LogCall {
 	}
 
 	// Pre-process: find all []slog.Attr{...} composite literals and their variable names
-	attrSlices := findAttrSliceDefs(fset, f, comments, fpath)
+	attrSlices := findAttrSliceDefs(fset, f, fpath)
 
 	var calls []LogCall
 
@@ -221,7 +222,7 @@ func extractCalls(fset *token.FileSet, f *ast.File, fpath string) []LogCall {
 }
 
 // findAttrSliceDefs finds all []slog.Attr{...} composite literals and their variable names.
-func findAttrSliceDefs(fset *token.FileSet, f *ast.File, comments map[int]string, filename string) map[string]attrSliceDef {
+func findAttrSliceDefs(fset *token.FileSet, f *ast.File, filename string) map[string]attrSliceDef {
 	defs := map[string]attrSliceDef{}
 
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -253,7 +254,7 @@ func findAttrSliceDefs(fset *token.FileSet, f *ast.File, comments map[int]string
 
 		var fields []Field
 		for _, elt := range cl.Elts {
-			f := extractField(elt, comments, fset, filename)
+			f := extractField(elt, fset, filename)
 			if f != nil {
 				fields = append(fields, *f)
 			}
@@ -305,7 +306,7 @@ func extractLogCall(fset *token.FileSet, call *ast.CallExpr, comments map[int]st
 	desc := extractDesc(comments, line)
 
 	// Extract fields
-	fields := extractFields(call, comments, line, attrSlices, fset, fpath)
+	fields := extractFields(call, attrSlices, fset, fpath)
 
 	// Post-process: extract "type" field value from fields
 	typeVal := ""
@@ -412,7 +413,7 @@ func extractMessage(call *ast.CallExpr, method string) string {
 }
 
 // extractFields extracts fields from a log call.
-func extractFields(call *ast.CallExpr, comments map[int]string, callLine int, attrSlices map[string]attrSliceDef, fset *token.FileSet, fpath string) []Field {
+func extractFields(call *ast.CallExpr, attrSlices map[string]attrSliceDef, fset *token.FileSet, fpath string) []Field {
 	var fields []Field
 
 	method := ""
@@ -434,12 +435,13 @@ func extractFields(call *ast.CallExpr, comments map[int]string, callLine int, at
 			remaining := call.Args[3:]
 			if len(remaining) == 1 {
 				// Could be a composite literal or variable reference
-				if cl, ok := remaining[0].(*ast.CompositeLit); ok {
+				switch t := remaining[0].(type) {
+				case *ast.CompositeLit:
 					// []slog.Attr{...} inline
-					fieldArgs = cl.Elts
-				} else if ident, ok := remaining[0].(*ast.Ident); ok {
+					fieldArgs = t.Elts
+				case *ast.Ident:
 					// Variable reference like `attrs...` — look up in pre-processed defs
-					if def, ok := attrSlices[ident.Name]; ok {
+					if def, ok := attrSlices[t.Name]; ok {
 						fields = append(fields, def.fields...)
 						return fields
 					}
@@ -459,7 +461,7 @@ func extractFields(call *ast.CallExpr, comments map[int]string, callLine int, at
 
 	// First pass: try to extract as slog.Xxx() calls
 	for _, arg := range fieldArgs {
-		f := extractField(arg, comments, fset, fpath)
+		f := extractField(arg, fset, fpath)
 		if f != nil {
 			fields = append(fields, *f)
 		}
@@ -521,6 +523,8 @@ func inferValueType(expr ast.Expr) string {
 			return "float"
 		case token.STRING:
 			return "string"
+		default:
+			return "any" // only INT/FLOAT/STRING carry doc types
 		}
 	}
 	if sel, ok := expr.(*ast.SelectorExpr); ok {
@@ -540,7 +544,7 @@ func inferValueType(expr ast.Expr) string {
 
 // extractField extracts a single Field from an AST expression.
 // It handles slog.Xxx(key, val) calls.
-func extractField(expr ast.Expr, comments map[int]string, fset *token.FileSet, filename string) *Field {
+func extractField(expr ast.Expr, fset *token.FileSet, filename string) *Field {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return nil
@@ -626,14 +630,12 @@ func extractDesc(comments map[int]string, callLine int) string {
 		matches := re.FindStringSubmatch(text)
 		if matches != nil {
 			lines = append([]string{strings.TrimSpace(matches[1])}, lines...)
-		} else {
+		} else if strings.HasPrefix(text, "//") || strings.HasPrefix(text, "/*") {
 			// Stop at first non-@log.desc comment line
-			if strings.HasPrefix(text, "//") || strings.HasPrefix(text, "/*") {
 				// Check if there's a blank line (empty comment) between
 				// This is a non-@log.desc comment, stop
 				break
 			}
-		}
 	}
 	return strings.Join(lines, " ")
 }
@@ -650,7 +652,7 @@ func extractFieldDescFromFile(filename string, line int) string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	scanner := bufio.NewScanner(f)
 	current := 0
@@ -693,7 +695,7 @@ func generateMarkdown(calls []LogCall) string {
 	b.WriteString("|---|---|---|\n")
 	for _, c := range calls {
 		if c.TypeValue != "" {
-			b.WriteString(fmt.Sprintf("| `%s` | `%s` | `%s:%d` |\n", c.TypeValue, c.Message, c.File, c.Line))
+			fmt.Fprintf(&b, "| %#q | %#q | %#q:%d |\n", c.TypeValue, c.Message, c.File, c.Line)
 		}
 	}
 	b.WriteString("\n---\n\n")
@@ -702,16 +704,16 @@ func generateMarkdown(calls []LogCall) string {
 	for _, c := range calls {
 		if c.File != currentFile {
 			currentFile = c.File
-			b.WriteString(fmt.Sprintf("## `%s`\n\n", c.File))
+			fmt.Fprintf(&b, "## %#q\n\n", c.File)
 		}
 
 		// Level badges
 		levelBadge := levelToBadge(c.Level)
 
-		b.WriteString(fmt.Sprintf("### `%s` (line %d) %s\n\n", c.Message, c.Line, levelBadge))
+		fmt.Fprintf(&b, "### %#q (line %d) %s\n\n", c.Message, c.Line, levelBadge)
 
 		if c.Description != "" {
-			b.WriteString(fmt.Sprintf("%s\n\n", c.Description))
+			fmt.Fprintf(&b, "%s\n\n", c.Description)
 		}
 
 		if len(c.Fields) > 0 {
@@ -722,7 +724,7 @@ func generateMarkdown(calls []LogCall) string {
 				if desc == "" {
 					desc = "—"
 				}
-				b.WriteString(fmt.Sprintf("| `%s` | `%s` | %s |\n", f.Name, f.Type, desc))
+				fmt.Fprintf(&b, "| %#q | %#q | %s |\n", f.Name, f.Type, desc)
 			}
 			b.WriteString("\n")
 		} else {

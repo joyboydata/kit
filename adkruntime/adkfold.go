@@ -145,7 +145,8 @@ func FoldADK(evs []*session.Event) []ADKMessage {
 // a message carries none; ThreadID stamps every event.
 func ADKEvents(threadID, runID string, msgs []ADKMessage) []agui.Event {
 	var out []agui.Event
-	for _, m := range msgs {
+	for i := range msgs {
+		m := &msgs[i]
 		rid := m.RunID
 		if rid == "" {
 			rid = runID
@@ -197,11 +198,12 @@ func ADKEvents(threadID, runID string, msgs []ADKMessage) []agui.Event {
 			switch {
 			case b.Thought != "":
 				rid2 := m.ID + "/reasoning-" + strconv.Itoa(i)
-				out = append(out, stamp(agui.Event{Type: agui.EventReasoningStart, MessageID: rid2}))
-				out = append(out, stamp(agui.Event{Type: agui.EventReasoningMessageStart, MessageID: rid2}))
-				out = append(out, stamp(agui.Event{Type: agui.EventReasoningMessageContent, MessageID: rid2, Delta: b.Thought}))
-				out = append(out, stamp(agui.Event{Type: agui.EventReasoningMessageEnd, MessageID: rid2}))
-				out = append(out, stamp(agui.Event{Type: agui.EventReasoningEnd, MessageID: rid2}))
+				out = append(out,
+					stamp(agui.Event{Type: agui.EventReasoningStart, MessageID: rid2}),
+					stamp(agui.Event{Type: agui.EventReasoningMessageStart, MessageID: rid2}),
+					stamp(agui.Event{Type: agui.EventReasoningMessageContent, MessageID: rid2, Delta: b.Thought}),
+					stamp(agui.Event{Type: agui.EventReasoningMessageEnd, MessageID: rid2}),
+					stamp(agui.Event{Type: agui.EventReasoningEnd, MessageID: rid2}))
 			case b.Call != nil:
 				c := b.Call
 				out = append(out, stamp(agui.Event{
@@ -235,7 +237,8 @@ func ADKRunEnd(evs []*session.Event) (end agui.RunEnd, ok bool) {
 	var total agui.Usage
 	var hasUse bool
 	var model string
-	for _, m := range msgs {
+	for i := range msgs {
+		m := &msgs[i]
 		if m.Role != "assistant" {
 			continue
 		}

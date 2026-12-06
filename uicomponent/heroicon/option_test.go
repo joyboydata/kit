@@ -43,7 +43,7 @@ func TestOptions(t *testing.T) {
 		}
 	}
 	if strings.Contains(out, "aria-hidden") {
-		t.Fatalf("labelled icon should not be aria-hidden:\n%s", out)
+		t.Fatalf("labeled icon should not be aria-hidden:\n%s", out)
 	}
 }
 

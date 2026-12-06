@@ -76,7 +76,9 @@ func TestRoutesMirrorsRegister(t *testing.T) {
 
 	// And Echo must serve exactly that table — no more, no less.
 	e := echo.New()
-	app.Register(e)
+	if err := app.Register(e); err != nil {
+		t.Fatal(err)
+	}
 	echoRoutes := map[string]bool{}
 	for _, r := range e.Router().Routes() {
 		echoRoutes[r.Method+" "+r.Path] = true

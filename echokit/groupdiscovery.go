@@ -114,7 +114,7 @@ func ModuleAppName(moduleDir string) string {
 		if strings.HasPrefix(line, "module ") {
 			parts := strings.Split(strings.TrimSpace(strings.TrimPrefix(line, "module ")), "/")
 			last := parts[len(parts)-1]
-			if len(last) > 0 {
+			if last != "" {
 				return strings.ToUpper(last[:1]) + last[1:]
 			}
 		}
@@ -196,7 +196,7 @@ func DiscoverGroups(cfg DiscoverConfig) ([]ASTGroup, error) {
 	// Phase 2: Parse each candidate's return statement into an ASTGroup.
 	var groups []ASTGroup
 	for _, c := range candidates {
-		group, err := parseGroupReturn(c.pkg, c.file, c.funcDecl, echokitPkgPath)
+		group, err := parseGroupReturn(c.pkg, c.funcDecl)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "echokit discover: warning: %s.%s: %v\n",
 				c.pkg.PkgPath, c.funcDecl.Name.Name, err)
@@ -277,7 +277,7 @@ func isNilExpr(expr ast.Expr) bool {
 
 // parseGroupReturn finds the return statement in a function and parses
 // the echokit.Group composite literal from it.
-func parseGroupReturn(pkg *packages.Package, file *ast.File, fn *ast.FuncDecl, echokitPkg string) (*ASTGroup, error) {
+func parseGroupReturn(pkg *packages.Package, fn *ast.FuncDecl) (*ASTGroup, error) {
 	// Find the return statement.
 	var retStmt *ast.ReturnStmt
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -297,11 +297,11 @@ func parseGroupReturn(pkg *packages.Package, file *ast.File, fn *ast.FuncDecl, e
 		return nil, nil
 	}
 
-	return parseGroupLiteral(pkg, file, compLit, echokitPkg)
+	return parseGroupLiteral(pkg, compLit)
 }
 
 // parseGroupLiteral parses a echokit.Group{...} composite literal.
-func parseGroupLiteral(pkg *packages.Package, file *ast.File, lit *ast.CompositeLit, echokitPkg string) (*ASTGroup, error) {
+func parseGroupLiteral(pkg *packages.Package, lit *ast.CompositeLit) (*ASTGroup, error) {
 	group := &ASTGroup{
 		PkgPath: pkg.PkgPath,
 	}
@@ -325,9 +325,9 @@ func parseGroupLiteral(pkg *packages.Package, file *ast.File, lit *ast.Composite
 			group.BasePath = s
 
 		case "Routes":
-			routes, err := parseRoutesSlice(pkg, file, kv.Value, echokitPkg)
+			routes, err := parseRoutesSlice(pkg, kv.Value)
 			if err != nil {
-				return nil, fmt.Errorf("Routes: %w", err)
+				return nil, fmt.Errorf("routes: %w", err)
 			}
 			group.Routes = routes
 		}
@@ -337,10 +337,10 @@ func parseGroupLiteral(pkg *packages.Package, file *ast.File, lit *ast.Composite
 }
 
 // parseRoutesSlice parses a []echokit.Route{...} composite literal.
-func parseRoutesSlice(pkg *packages.Package, file *ast.File, expr ast.Expr, echokitPkg string) ([]ASTRoute, error) {
+func parseRoutesSlice(pkg *packages.Package, expr ast.Expr) ([]ASTRoute, error) {
 	compLit, ok := expr.(*ast.CompositeLit)
 	if !ok {
-		return nil, fmt.Errorf("Routes is not a composite literal")
+		return nil, fmt.Errorf("routes is not a composite literal")
 	}
 
 	var routes []ASTRoute
@@ -349,7 +349,7 @@ func parseRoutesSlice(pkg *packages.Package, file *ast.File, expr ast.Expr, echo
 		if !ok {
 			continue
 		}
-		route, err := parseRouteLiteral(pkg, file, routeLit, echokitPkg)
+		route, err := parseRouteLiteral(pkg, routeLit)
 		if err != nil {
 			return nil, fmt.Errorf("route: %w", err)
 		}
@@ -361,7 +361,7 @@ func parseRoutesSlice(pkg *packages.Package, file *ast.File, expr ast.Expr, echo
 }
 
 // parseRouteLiteral parses a single echokit.Route{...} composite literal.
-func parseRouteLiteral(pkg *packages.Package, file *ast.File, lit *ast.CompositeLit, echokitPkg string) (*ASTRoute, error) {
+func parseRouteLiteral(pkg *packages.Package, lit *ast.CompositeLit) (*ASTRoute, error) {
 	route := &ASTRoute{}
 
 	for _, elt := range lit.Elts {
@@ -390,18 +390,14 @@ func parseRouteLiteral(pkg *packages.Package, file *ast.File, lit *ast.Composite
 			route.Pattern = s
 
 		case "OpenAPI":
-			api, err := parseOpenAPILiteral(pkg, file, kv.Value, echokitPkg)
+			api, err := parseOpenAPILiteral(pkg, kv.Value)
 			if err != nil {
 				return nil, fmt.Errorf("OpenAPI: %w", err)
 			}
 			route.OpenAPI = api
 
 		case "Tool":
-			tool, err := parseToolLiteral(kv.Value)
-			if err != nil {
-				return nil, fmt.Errorf("Tool: %w", err)
-			}
-			route.Tool = tool
+			route.Tool = parseToolLiteral(kv.Value)
 		}
 	}
 
@@ -410,7 +406,7 @@ func parseRouteLiteral(pkg *packages.Package, file *ast.File, lit *ast.Composite
 
 // parseOpenAPILiteral parses an &echokit.OpenAPI{...} or echokit.OpenAPI{...} literal.
 // Handles both pointer and value forms.
-func parseOpenAPILiteral(pkg *packages.Package, file *ast.File, expr ast.Expr, echokitPkg string) (*ASTOpenAPI, error) {
+func parseOpenAPILiteral(pkg *packages.Package, expr ast.Expr) (*ASTOpenAPI, error) {
 	// Unwrap & if pointer.
 	inner := expr
 	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
@@ -469,9 +465,9 @@ func parseOpenAPILiteral(pkg *packages.Package, file *ast.File, expr ast.Expr, e
 			}
 
 		case "Responses":
-			respMap, err := parseResponsesLiteral(pkg, file, kv.Value)
+			respMap, err := parseResponsesLiteral(pkg, kv.Value)
 			if err != nil {
-				return nil, fmt.Errorf("Responses: %w", err)
+				return nil, fmt.Errorf("responses: %w", err)
 			}
 			api.Responses = respMap
 		}
@@ -481,7 +477,7 @@ func parseOpenAPILiteral(pkg *packages.Package, file *ast.File, expr ast.Expr, e
 }
 
 // parseResponsesLiteral parses a map[int]echokit.ResponseDef{...} literal.
-func parseResponsesLiteral(pkg *packages.Package, file *ast.File, expr ast.Expr) (map[int]ASTResponseDef, error) {
+func parseResponsesLiteral(pkg *packages.Package, expr ast.Expr) (map[int]ASTResponseDef, error) {
 	compLit, ok := expr.(*ast.CompositeLit)
 	if !ok {
 		return nil, fmt.Errorf("not a composite literal")
@@ -538,7 +534,7 @@ func parseResponsesLiteral(pkg *packages.Package, file *ast.File, expr ast.Expr)
 }
 
 // parseToolLiteral parses an &echokit.Tool{...} or echokit.Tool{...} literal.
-func parseToolLiteral(expr ast.Expr) (*Tool, error) {
+func parseToolLiteral(expr ast.Expr) *Tool {
 	// Unwrap & if pointer.
 	inner := expr
 	if unary, ok := expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
@@ -546,12 +542,12 @@ func parseToolLiteral(expr ast.Expr) (*Tool, error) {
 	}
 
 	if isNilExpr(inner) {
-		return nil, nil
+		return nil
 	}
 
 	compLit, ok := inner.(*ast.CompositeLit)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 
 	tool := &Tool{}
@@ -593,7 +589,7 @@ func parseToolLiteral(expr ast.Expr) (*Tool, error) {
 		}
 	}
 
-	return tool, nil
+	return tool
 }
 
 // ============================================================================

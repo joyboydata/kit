@@ -53,7 +53,7 @@ func TestCustomLoginPath(t *testing.T) {
 	app := edgeApp(http.StatusPaymentRequired, "login again")
 	app.Errors = Errors{LoginPath: "/subscriptions"}
 	for _, htmx := range []bool{true, false} {
-		rec := serve(app, http.MethodGet, "/r", htmx)
+		rec := serve(t, app, http.MethodGet, "/r", htmx)
 		if htmx {
 			if rec.Code != http.StatusPaymentRequired {
 				t.Fatalf("htmx status = %d, want 402", rec.Code)
@@ -76,7 +76,7 @@ func TestCustomLoginPath(t *testing.T) {
 // carrying the handler message, never layout-wrapped.
 func TestClientErrorHTMXFragmentShape(t *testing.T) {
 	for _, code := range []int{400, 401, 403, 404, 409, 429} {
-		rec := serve(edgeApp(code, "edge-detail"), http.MethodGet, "/r", true)
+		rec := serve(t, edgeApp(code, "edge-detail"), http.MethodGet, "/r", true)
 		if rec.Code != code {
 			t.Fatalf("code %d: status = %d", code, rec.Code)
 		}
@@ -99,7 +99,7 @@ func TestClientErrorHTMXFragmentShape(t *testing.T) {
 // 4xx direct: same semantics, layout-wrapped.
 func TestClientErrorDirectLayoutWrapped(t *testing.T) {
 	for _, code := range []int{400, 401, 403, 404, 409, 429} {
-		rec := serve(edgeApp(code, "edge-detail"), http.MethodGet, "/r", false)
+		rec := serve(t, edgeApp(code, "edge-detail"), http.MethodGet, "/r", false)
 		if rec.Code != code {
 			t.Fatalf("code %d: status = %d", code, rec.Code)
 		}
@@ -115,7 +115,7 @@ func TestClientErrorDirectLayoutWrapped(t *testing.T) {
 func TestLayoutNilDirectErrorsBare(t *testing.T) {
 	app := edgeApp(http.StatusForbidden, "no entry")
 	app.Layout = nil
-	rec := serve(app, http.MethodGet, "/r", false)
+	rec := serve(t, app, http.MethodGet, "/r", false)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
@@ -126,7 +126,7 @@ func TestLayoutNilDirectErrorsBare(t *testing.T) {
 
 	app = edgeApp(http.StatusBadGateway, "backend exploded")
 	app.Layout = nil
-	rec = serve(app, http.MethodGet, "/r", false)
+	rec = serve(t, app, http.MethodGet, "/r", false)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502", rec.Code)
 	}
@@ -143,7 +143,7 @@ func TestLayoutNilDirectErrorsBare(t *testing.T) {
 // layout-wrapped page on direct visits.
 func TestServerErrorVariants(t *testing.T) {
 	for _, code := range []int{500, 502, 503} {
-		rec := serve(edgeApp(code, "secret-internals"), http.MethodGet, "/r", true)
+		rec := serve(t, edgeApp(code, "secret-internals"), http.MethodGet, "/r", true)
 		if rec.Code != code {
 			t.Fatalf("code %d: htmx status = %d", code, rec.Code)
 		}
@@ -154,7 +154,7 @@ func TestServerErrorVariants(t *testing.T) {
 			t.Fatalf("code %d: HX-Trigger = %q, want toast", code, rec.Header().Get("HX-Trigger"))
 		}
 
-		rec = serve(edgeApp(code, "secret-internals"), http.MethodGet, "/r", false)
+		rec = serve(t, edgeApp(code, "secret-internals"), http.MethodGet, "/r", false)
 		if rec.Code != code {
 			t.Fatalf("code %d: direct status = %d", code, rec.Code)
 		}
@@ -187,17 +187,17 @@ func TestEchoHTTPErrorEdges(t *testing.T) {
 		}},
 	}
 
-	rec := serve(app, http.MethodGet, "/r?fail=nf", true)
+	rec := serve(t, app, http.MethodGet, "/r?fail=nf", true)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "gone-thing") {
 		t.Fatalf("echo 404 = %d %q, want 404 with message", rec.Code, rec.Body.String())
 	}
-	rec = serve(app, http.MethodGet, "/r?fail=nf", false)
+	rec = serve(t, app, http.MethodGet, "/r?fail=nf", false)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "<html>") {
 		t.Fatalf("echo 404 direct = %d %q, want layout-wrapped", rec.Code, rec.Body.String())
 	}
 
 	// 418 is inside 4xx: passes through as its own alert, not normalized.
-	rec = serve(app, http.MethodGet, "/r?fail=teapot", true)
+	rec = serve(t, app, http.MethodGet, "/r?fail=teapot", true)
 	if rec.Code != http.StatusTeapot || !strings.Contains(rec.Body.String(), "short stout") {
 		t.Fatalf("echo 418 = %d %q, want passthrough", rec.Code, rec.Body.String())
 	}

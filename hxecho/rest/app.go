@@ -233,7 +233,7 @@ func (a App) log() *slog.Logger {
 // PATCH /:id at root and 404 the real route with no signal, so the
 // override class was removed instead of warned about. Off-prefix
 // endpoints are declared as their own Resource.
-func joinPaths(base string, p string) string {
+func joinPaths(base, p string) string {
 	p = strings.TrimLeft(p, "/")
 	if p == "" {
 		if base == "" {

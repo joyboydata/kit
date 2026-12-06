@@ -81,11 +81,13 @@ func TestStreamReplayAndHeaders(t *testing.T) {
 	fire := make(chan struct{}, 4)
 
 	e := echo.New()
-	streamApp(st, fire, 10*time.Millisecond).Register(e)
+	if err := streamApp(st, fire, 10*time.Millisecond).Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(150*time.Millisecond, cancel)
-	req := httptest.NewRequest(http.MethodGet, "/things/events", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/things/events", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -109,7 +111,9 @@ func TestStreamDedupsIdenticalRenders(t *testing.T) {
 	fire := make(chan struct{}, 4)
 
 	e := echo.New()
-	streamApp(st, fire, 10*time.Millisecond).Register(e)
+	if err := streamApp(st, fire, 10*time.Millisecond).Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -121,7 +125,7 @@ func TestStreamDedupsIdenticalRenders(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		cancel()
 	}()
-	req := httptest.NewRequest(http.MethodGet, "/things/events", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/things/events", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -135,11 +139,13 @@ func TestStreamSplitsMultilineData(t *testing.T) {
 	fire := make(chan struct{}, 4)
 
 	e := echo.New()
-	streamApp(st, fire, 10*time.Millisecond).Register(e)
+	if err := streamApp(st, fire, 10*time.Millisecond).Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(100*time.Millisecond, cancel)
-	req := httptest.NewRequest(http.MethodGet, "/things/events", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/things/events", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -157,7 +163,7 @@ func TestStreamWithoutEvents404s(t *testing.T) {
 		}}},
 		Streams: []Stream{{Path: "events"}},
 	}}}
-	rec := serve(app, http.MethodGet, "/empty/events", false)
+	rec := serve(t, app, http.MethodGet, "/empty/events", false)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
@@ -208,7 +214,9 @@ func TestResolveServesNamedFired(t *testing.T) {
 	fire := make(chan struct{}, 4)
 
 	e := echo.New()
-	dynApp(st, fire).Register(e)
+	if err := dynApp(st, fire).Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -218,7 +226,7 @@ func TestResolveServesNamedFired(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		cancel()
 	}()
-	req := httptest.NewRequest(http.MethodGet, "/rev/events", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/rev/events", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -236,7 +244,9 @@ func TestDebounceCoalescesBursts(t *testing.T) {
 	fire := make(chan struct{}, 4)
 
 	e := echo.New()
-	dynApp(st, fire).Register(e)
+	if err := dynApp(st, fire).Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -247,7 +257,7 @@ func TestDebounceCoalescesBursts(t *testing.T) {
 		time.Sleep(150 * time.Millisecond)
 		cancel()
 	}()
-	req := httptest.NewRequest(http.MethodGet, "/rev/events", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/rev/events", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -261,11 +271,13 @@ func TestTerminalRedirectCloses(t *testing.T) {
 	fire := make(chan struct{}, 4)
 
 	e := echo.New()
-	dynApp(st, fire).Register(e)
+	if err := dynApp(st, fire).Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(time.Second, cancel)
-	req := httptest.NewRequest(http.MethodGet, "/rev/events", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/rev/events", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 

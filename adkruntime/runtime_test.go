@@ -52,8 +52,8 @@ func testRuntime(t *testing.T) *Runtime {
 	return rt
 }
 
-func echoScope(agent, user string) scope.Scope {
-	return scope.ForUser(user).Enter(scope.KeyAgent, agent)
+func echoScope(agentName, user string) scope.Scope {
+	return scope.ForUser(user).Enter(scope.KeyAgent, agentName)
 }
 
 func waitTerminal(t *testing.T, th Thread) Snapshot {
@@ -207,7 +207,7 @@ func TestOverlapRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt.Close()
+	t.Cleanup(func() { _ = rt.Close() })
 	defer close(release)
 	th, err := rt.CreateThread(ctx, scope.ForUser("u1").Enter(scope.KeyAgent, "block"))
 	if err != nil {

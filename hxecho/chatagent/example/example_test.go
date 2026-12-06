@@ -37,7 +37,11 @@ func TestServeWiring(t *testing.T) {
 	client := env.WebClient()
 
 	get := func(target string) (int, string) {
-		resp, err := client.Get(env.BaseURL + target)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.BaseURL+target, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +90,12 @@ func TestServeWiring(t *testing.T) {
 	}
 
 	form := url.Values{"text": {"hi"}}
-	resp, err := client.PostForm(env.BaseURL+"/chat/t1/messages", form)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/chat/t1/messages", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +105,7 @@ func TestServeWiring(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		freq, err := http.NewRequest(http.MethodGet, env.BaseURL+"/chat/t1?view=thread", nil)
+		freq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.BaseURL+"/chat/t1?view=thread", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +143,7 @@ func TestFailedSeed(t *testing.T) {
 	if err := env.Seed("failed"); err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodGet, env.BaseURL+"/chat/t1?view=thread", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.BaseURL+"/chat/t1?view=thread", http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}

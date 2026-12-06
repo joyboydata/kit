@@ -134,8 +134,8 @@ func (d *Demo) threadScope(thread string) scope.Scope {
 // reset wipes one thread. The runtime auto-vivifies it on next touch,
 // so an "empty" seed is a delete, not a rebuild. Deleting a thread
 // that was never touched is a no-op.
-func (d *Demo) reset(ctx context.Context, thread string) error {
-	err := d.svc.Delete(ctx, &session.DeleteRequest{AppName: d.RT.AppName(), UserID: DemoUser, SessionID: thread})
+func (d *Demo) reset(ctx context.Context) error {
+	err := d.svc.Delete(ctx, &session.DeleteRequest{AppName: d.RT.AppName(), UserID: DemoUser, SessionID: "t1"})
 	if errors.Is(err, session.ErrNotFound) {
 		return nil
 	}
@@ -145,8 +145,8 @@ func (d *Demo) reset(ctx context.Context, thread string) error {
 // run posts one user turn through the real backend and waits for the
 // terminal, so seeds converge exactly like a browser would. Threads
 // auto-vivify on first touch, like the widget itself.
-func (d *Demo) run(ctx context.Context, thread, text string) error {
-	sc := d.threadScope(thread)
+func (d *Demo) run(ctx context.Context, text string) error {
+	sc := d.threadScope("t1")
 	th, err := d.RT.OpenThread(ctx, sc)
 	if err != nil {
 		th, err = d.RT.CreateThreadWithID(ctx, sc)
@@ -154,7 +154,7 @@ func (d *Demo) run(ctx context.Context, thread, text string) error {
 			return err
 		}
 	}
-	in := newInput(thread, text)
+	in := newInput("t1", text)
 	if _, err := th.SendInput(ctx, in); err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func (d *Demo) MessageCount(ctx context.Context, thread string) (int, error) {
 
 // build wires the page route over the widget resource plus the asset
 // sibling, and returns the reseedable seeds.
-func (d *Demo) build() (sandbox.Mount, map[string]func(ctx context.Context) error) {
+func (d *Demo) build() (mount sandbox.Mount, seeds map[string]func(ctx context.Context) error) {
 	h := d.chat
 	page := rest.Representation{Name: "", Handler: func(c *echo.Context) (templ.Component, error) {
 		tid := c.Param("thread")
@@ -270,36 +270,36 @@ func (d *Demo) build() (sandbox.Mount, map[string]func(ctx context.Context) erro
 		Streams:         widget.Streams,
 	}
 
-	seeds := map[string]func(ctx context.Context) error{
+	seeds = map[string]func(ctx context.Context) error{
 		"full": func(ctx context.Context) error {
-			if err := d.reset(ctx, "t1"); err != nil {
+			if err := d.reset(ctx); err != nil {
 				return err
 			}
 			for i := 1; i <= 15; i++ {
 				n := strconv.Itoa(i)
-				if err := d.run(ctx, "t1", "question "+n+", lorem ipsum dolor sit amet"); err != nil {
+				if err := d.run(ctx, "question "+n+", lorem ipsum dolor sit amet"); err != nil {
 					return err
 				}
 			}
 			return nil
 		},
 		"empty": func(ctx context.Context) error {
-			return d.reset(ctx, "t1")
+			return d.reset(ctx)
 		},
 		"history": func(ctx context.Context) error {
-			if err := d.reset(ctx, "t1"); err != nil {
+			if err := d.reset(ctx); err != nil {
 				return err
 			}
-			return d.run(ctx, "t1", "hey")
+			return d.run(ctx, "hey")
 		},
 		"failed": func(ctx context.Context) error {
-			if err := d.reset(ctx, "t1"); err != nil {
+			if err := d.reset(ctx); err != nil {
 				return err
 			}
-			if err := d.run(ctx, "t1", "hey"); err != nil {
+			if err := d.run(ctx, "hey"); err != nil {
 				return err
 			}
-			return d.run(ctx, "t1", "fail now")
+			return d.run(ctx, "fail now")
 		},
 	}
 	return sandbox.Mount{App: rest.App{Resources: []rest.Resource{res, h.Resource()[1]}}}, seeds

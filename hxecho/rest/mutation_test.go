@@ -2,6 +2,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ func cmdApp() App {
 }
 
 func doReq(e *echo.Echo, method, target string, htmx bool) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, target, nil)
+	req := httptest.NewRequestWithContext(context.Background(), method, target, http.NoBody)
 	if htmx {
 		req.Header.Set("HX-Request", "true")
 	}
@@ -50,7 +51,9 @@ func doReq(e *echo.Echo, method, target string, htmx bool) *httptest.ResponseRec
 
 func TestRedirectToHTMX(t *testing.T) {
 	e := echo.New()
-	cmdApp().Register(e)
+	if err := cmdApp().Register(e); err != nil {
+		t.Fatal(err)
+	}
 	rec := doReq(e, http.MethodPost, "/files/go", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -65,7 +68,9 @@ func TestRedirectToHTMX(t *testing.T) {
 
 func TestRedirectToPlain(t *testing.T) {
 	e := echo.New()
-	cmdApp().Register(e)
+	if err := cmdApp().Register(e); err != nil {
+		t.Fatal(err)
+	}
 	rec := doReq(e, http.MethodPost, "/files/go", false)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", rec.Code)
@@ -77,7 +82,9 @@ func TestRedirectToPlain(t *testing.T) {
 
 func TestSwapWithBothKinds(t *testing.T) {
 	e := echo.New()
-	cmdApp().Register(e)
+	if err := cmdApp().Register(e); err != nil {
+		t.Fatal(err)
+	}
 	for _, htmx := range []bool{true, false} {
 		rec := doReq(e, http.MethodPost, "/files/swap", htmx)
 		if rec.Code != http.StatusOK {
@@ -92,7 +99,9 @@ func TestSwapWithBothKinds(t *testing.T) {
 
 func TestHoldBothKinds(t *testing.T) {
 	e := echo.New()
-	cmdApp().Register(e)
+	if err := cmdApp().Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := doReq(e, http.MethodPost, "/files/del", true)
 	if rec.Code != http.StatusOK || rec.Body.String() != "" {
@@ -108,7 +117,9 @@ func TestNilMapsToHoldAndWarns(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	e := echo.New()
-	cmdApp().Register(e, WithLogger(logger))
+	if err := cmdApp().Register(e, WithLogger(logger)); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := doReq(e, http.MethodPost, "/files/nil", true)
 	if rec.Code != http.StatusOK || rec.Body.String() != "" {

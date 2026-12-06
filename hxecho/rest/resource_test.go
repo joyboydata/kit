@@ -68,10 +68,13 @@ func testApp() App {
 	}
 }
 
-func serve(app App, method, target string, htmx bool) *httptest.ResponseRecorder {
+func serve(t *testing.T, app App, method, target string, htmx bool) *httptest.ResponseRecorder {
+	t.Helper()
 	e := echo.New()
-	app.Register(e)
-	req := httptest.NewRequest(method, target, nil)
+	if err := app.Register(e); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(context.Background(), method, target, http.NoBody)
 	if htmx {
 		req.Header.Set("HX-Request", "true")
 	}
@@ -81,7 +84,7 @@ func serve(app App, method, target string, htmx bool) *httptest.ResponseRecorder
 }
 
 func TestDefaultRepresentationDirectGetsLayout(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps", false)
+	rec := serve(t, testApp(), http.MethodGet, "/apps", false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -92,7 +95,7 @@ func TestDefaultRepresentationDirectGetsLayout(t *testing.T) {
 }
 
 func TestDefaultRepresentationHTMXSkipsLayout(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps", true)
+	rec := serve(t, testApp(), http.MethodGet, "/apps", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -103,7 +106,7 @@ func TestDefaultRepresentationHTMXSkipsLayout(t *testing.T) {
 }
 
 func TestViewSelectsRepresentation(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps?view=cards", true)
+	rec := serve(t, testApp(), http.MethodGet, "/apps?view=cards", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -113,19 +116,19 @@ func TestViewSelectsRepresentation(t *testing.T) {
 }
 
 func TestUnknownView404s(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps?view=bogus", true)
+	rec := serve(t, testApp(), http.MethodGet, "/apps?view=bogus", true)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
 }
 
 func TestEmbedOnly404sDirectVisits(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps?view=dialog", false)
+	rec := serve(t, testApp(), http.MethodGet, "/apps?view=dialog", false)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
 
-	rec = serve(testApp(), http.MethodGet, "/apps?view=dialog", true)
+	rec = serve(t, testApp(), http.MethodGet, "/apps?view=dialog", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("htmx status = %d, want 200", rec.Code)
 	}
@@ -137,7 +140,7 @@ func TestEmbedOnly404sDirectVisits(t *testing.T) {
 func TestNilLayoutServesBareBody(t *testing.T) {
 	app := testApp()
 	app.Layout = nil
-	rec := serve(app, http.MethodGet, "/apps", false)
+	rec := serve(t, app, http.MethodGet, "/apps", false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -147,7 +150,7 @@ func TestNilLayoutServesBareBody(t *testing.T) {
 }
 
 func TestHandlerErrorMapsToAlertFragment(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps?view=boom", true)
+	rec := serve(t, testApp(), http.MethodGet, "/apps?view=boom", true)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
@@ -158,7 +161,7 @@ func TestHandlerErrorMapsToAlertFragment(t *testing.T) {
 }
 
 func TestMutationRendersFragment(t *testing.T) {
-	rec := serve(testApp(), http.MethodPost, "/apps/save", true)
+	rec := serve(t, testApp(), http.MethodPost, "/apps/save", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -168,7 +171,7 @@ func TestMutationRendersFragment(t *testing.T) {
 }
 
 func TestMutationNilComponentMapsToHold(t *testing.T) {
-	rec := serve(testApp(), http.MethodPost, "/apps/gone", true)
+	rec := serve(t, testApp(), http.MethodPost, "/apps/gone", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -176,7 +179,7 @@ func TestMutationNilComponentMapsToHold(t *testing.T) {
 		t.Fatalf("nil should hold with empty body, got %q", rec.Body.String())
 	}
 
-	rec = serve(testApp(), http.MethodPost, "/apps/gone", false)
+	rec = serve(t, testApp(), http.MethodPost, "/apps/gone", false)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", rec.Code)
 	}
@@ -185,19 +188,19 @@ func TestMutationNilComponentMapsToHold(t *testing.T) {
 func TestMutationPathJoining(t *testing.T) {
 	// Leading-/ sub-paths join under the resource; there is no absolute
 	// override (it once shipped PATCH /:id at root and 404'd real routes).
-	rec := serve(testApp(), http.MethodPost, "/apps/absolute", true)
+	rec := serve(t, testApp(), http.MethodPost, "/apps/absolute", true)
 	if rec.Code != http.StatusOK || rec.Body.String() != "abs" {
 		t.Fatalf("leading-/ path should join resource prefix, got %d %q", rec.Code, rec.Body.String())
 	}
 
-	rec = serve(testApp(), http.MethodPost, "/absolute", true)
+	rec = serve(t, testApp(), http.MethodPost, "/absolute", true)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("root escape = %d %q, want 404 (override class removed)", rec.Code, rec.Body.String())
 	}
 }
 
 func TestOtherParamsAreNotSelectors(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/apps?q=foo&page=2", true)
+	rec := serve(t, testApp(), http.MethodGet, "/apps?q=foo&page=2", true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}

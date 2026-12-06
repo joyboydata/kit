@@ -176,15 +176,17 @@ func TestFragmentGoldens(t *testing.T) {
 func serve(t *testing.T, h *chatagent.Chat) *httptest.Server {
 	t.Helper()
 	e := echo.New()
-	h.Register(e)
+	if err := h.Register(e); err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(e)
 	t.Cleanup(srv.Close)
 	return srv
 }
 
-func get(t *testing.T, srv *httptest.Server, path string, htmx bool) (int, http.Header, string) {
+func get(t *testing.T, srv *httptest.Server, path string, htmx bool) (code int, header http.Header, body string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+path, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,16 +198,17 @@ func get(t *testing.T, srv *httptest.Server, path string, htmx bool) (int, http.
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	body = string(b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return resp.StatusCode, resp.Header, string(body)
 }
 
-func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, htmx bool) (int, string) {
+func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, htmx bool) (code int, body string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +221,8 @@ func postForm(t *testing.T, srv *httptest.Server, path string, form url.Values, 
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	body = string(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +305,7 @@ func TestServeContract(t *testing.T) {
 
 	t.Run("tag URLs resolve on the resource", func(t *testing.T) {
 		e := echo.New()
-		req := httptest.NewRequest(http.MethodGet, "/chat/t1", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/chat/t1", http.NoBody)
 		ec := e.NewContext(req, httptest.NewRecorder())
 		tag := renderHTML(t, h.Tag(ec, "t1"))
 		mustContain(t, tag, `<chat-thread thread="t1" prefix="t1"`)
@@ -310,7 +314,11 @@ func TestServeContract(t *testing.T) {
 		for _, attr := range []string{`src="`, `stream="`, `post="`} {
 			i := strings.Index(tag, attr)
 			rel := tag[i+len(attr):]
-			rel = rel[:strings.Index(rel, `"`)]
+			j := strings.Index(rel, `"`)
+			if j < 0 {
+				t.Fatalf("tag URL missing closing quote: %q", rel)
+			}
+			rel = rel[:j]
 			u := base.ResolveReference(mustParseURL(t, rel))
 			if u.Host != base.Host {
 				t.Fatalf("tag URL escapes host: %q", rel)
@@ -455,11 +463,11 @@ type sseFrame struct {
 // openSSE opens the stream and collects frames until ctx ends.
 func openSSE(t *testing.T, srv *httptest.Server, target string, out chan<- sseFrame, ctx context.Context) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+target, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := srv.Client().Do(req)
+	resp, err := srv.Client().Do(req) //nolint:bodyclose // the body is owned by the collector goroutine below; its deferred Close runs on EOF or ctx cancel, so every path closes.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +618,7 @@ func TestStreams(t *testing.T) {
 		frames := make(chan sseFrame, 32)
 		closed := make(chan struct{})
 		go func() {
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/chat/t1/stream?hxchatns=n1", nil)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/chat/t1/stream?hxchatns=n1", http.NoBody)
 			resp, err := srv.Client().Do(req)
 			if err != nil {
 				return
@@ -723,8 +731,10 @@ func TestSlotOverride(t *testing.T) {
 func renderThreadOf(t *testing.T, h *chatagent.Chat, m chatagent.Mount) string {
 	t.Helper()
 	e := echo.New()
-	h.Register(e)
-	req := httptest.NewRequest(http.MethodGet, "/chat/"+m.ThreadID+"?view=thread", nil)
+	if err := h.Register(e); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/chat/"+m.ThreadID+"?view=thread", http.NoBody)
 	req.Header.Set("HX-Request", "true")
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)

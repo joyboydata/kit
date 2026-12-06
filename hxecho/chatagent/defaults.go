@@ -230,8 +230,8 @@ func messagesRegion(id string, m Mount, msgs []agui.Message, render func(Mount, 
 		if _, err := io.WriteString(w, b.String()); err != nil {
 			return err
 		}
-		for _, msg := range msgs {
-			if err := render(m, msg).Render(ctx, w); err != nil {
+		for i := range msgs {
+			if err := render(m, msgs[i]).Render(ctx, w); err != nil {
 				return err
 			}
 		}

@@ -78,7 +78,7 @@ func (s *stubExternal) Fire(host string) error {
 	s.firedHost = host
 	url := s.hookURL
 	s.mu.Unlock()
-	req, err := http.NewRequest(http.MethodPost, url, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, http.NoBody)
 	if err != nil {
 		return err
 	}
@@ -140,14 +140,19 @@ func testOpts(ext *stubExternal) []sandbox.Option {
 	return []sandbox.Option{sandbox.WithSeeds(testSeeds(ext), "alpha"), sandbox.WithExternals(ext), sandbox.WithDumpStateFn(testDescribe(ext))}
 }
 
-func get(t *testing.T, client *http.Client, url string) (int, string) {
+func get(t *testing.T, client *http.Client, url string) (code int, body string) {
 	t.Helper()
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	b, _ := io.ReadAll(resp.Body)
+	body = string(b)
 	return resp.StatusCode, string(body)
 }
 
@@ -194,7 +199,11 @@ func TestStateRoutes(t *testing.T) {
 		t.Fatalf("after Seed(\"\") state = %d %q, want reset defaults", code, body)
 	}
 	// Compat alias over query param.
-	resp, err := client.Post(env.BaseURL+"/_control/seed?scenario=alpha", "", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/_control/seed?scenario=alpha", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +251,10 @@ func TestWorldFireBackground(t *testing.T) {
 		t.Fatalf("GET /_control/world/mail = %d %q", code, body)
 	}
 	// Set per-external state.
-	setReq, _ := http.NewRequest(http.MethodPut, env.BaseURL+"/_control/world/mail", strings.NewReader(`{"email":"new@example.com"}`))
+	setReq, err := http.NewRequestWithContext(context.Background(), http.MethodPut, env.BaseURL+"/_control/world/mail", strings.NewReader(`{"email":"new@example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	setReq.Header.Set("Content-Type", "application/json")
 	setResp, err := client.Do(setReq)
 	if err != nil {
@@ -261,7 +273,12 @@ func TestWorldFireBackground(t *testing.T) {
 
 	// Fire forwards host verbatim; the app dispatches on req.Host.
 	fireBody := strings.NewReader(`{"host":"billing.app.example"}`)
-	fireResp, err := client.Post(env.BaseURL+"/_control/world/mail/fire", "application/json", fireBody)
+	fireReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/_control/world/mail/fire", fireBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fireReq.Header.Set("Content-Type", "application/json")
+	fireResp, err := client.Do(fireReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,9 +418,9 @@ func TestAdjacentState(t *testing.T) {
 	}
 }
 
-func getHost(t *testing.T, client *http.Client, url, host string) (int, string) {
+func getHost(t *testing.T, client *http.Client, url, host string) (code int, body string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +430,8 @@ func getHost(t *testing.T, client *http.Client, url, host string) (int, string) 
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	b, _ := io.ReadAll(resp.Body)
+	body = string(b)
 	return resp.StatusCode, string(body)
 }
 
@@ -450,7 +468,12 @@ func TestExtraRawHatch(t *testing.T) {
 	if code, body := get(t, client, env.BaseURL+"/files/a.txt"); code != http.StatusOK || body != "file:a.txt" {
 		t.Fatalf("GET /files/a.txt = %d %q, want file body", code, body)
 	}
-	resp, err := client.Post(env.BaseURL+"/files/a.txt", "text/plain", strings.NewReader("x"))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/files/a.txt", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +552,12 @@ func TestBehavioralPayFlow(t *testing.T) {
 
 	// Activate without a host: the Mount derivation fills it in.
 	activate := strings.NewReader(`{"email":"buyer@example.com"}`)
-	resp, err := client.Post(env.BaseURL+"/pay/activate", "application/json", activate)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/pay/activate", activate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +579,12 @@ func TestBehavioralPayFlow(t *testing.T) {
 
 	// An explicit host overrides the Mount default.
 	activate = strings.NewReader(`{"email":"other@example.com","host":"pay.example"}`)
-	resp, err = client.Post(env.BaseURL+"/pay/activate", "application/json", activate)
+	req, err = http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/pay/activate", activate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +617,12 @@ func TestMountHostDefault(t *testing.T) {
 
 	fire := func(body string) map[string]string {
 		t.Helper()
-		resp, err := client.Post(env.BaseURL+"/_control/world/mail/fire", "application/json", strings.NewReader(body))
+		fireReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/_control/world/mail/fire", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fireReq.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(fireReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -700,7 +738,11 @@ func TestDynamicControlParity(t *testing.T) {
 		t.Fatalf("after Seed(beta) = %d %q", code, body)
 	}
 	// 5: seed compat POST.
-	resp, err := client.Post(env.BaseURL+"/_control/seed?scenario=alpha", "", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/_control/seed?scenario=alpha", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +757,10 @@ func TestDynamicControlParity(t *testing.T) {
 	if code, body := get(t, client, env.BaseURL+"/_control/world/mail"); code != http.StatusOK || !strings.Contains(body, "alpha@example.com") {
 		t.Fatalf("GET world/mail = %d %q", code, body)
 	}
-	setReq, _ := http.NewRequest(http.MethodPut, env.BaseURL+"/_control/world/mail", strings.NewReader(`{"email":"dyn@example.com"}`))
+	setReq, err := http.NewRequestWithContext(context.Background(), http.MethodPut, env.BaseURL+"/_control/world/mail", strings.NewReader(`{"email":"dyn@example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	setReq.Header.Set("Content-Type", "application/json")
 	setResp, err := client.Do(setReq)
 	if err != nil {
@@ -726,7 +771,12 @@ func TestDynamicControlParity(t *testing.T) {
 		t.Fatalf("PUT world/mail = %d, want 200", setResp.StatusCode)
 	}
 	// 8: world fire.
-	fireResp, err := client.Post(env.BaseURL+"/_control/world/mail/fire", "application/json", strings.NewReader(`{"host":"dyn.example"}`))
+	fireReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/_control/world/mail/fire", strings.NewReader(`{"host":"dyn.example"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fireReq.Header.Set("Content-Type", "application/json")
+	fireResp, err := client.Do(fireReq)
 	if err != nil {
 		t.Fatal(err)
 	}

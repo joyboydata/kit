@@ -223,7 +223,7 @@ func Start(mount Mount, opts ...Option) (*Env, error) {
 		h.mount.Extra(e)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +281,7 @@ func Start(mount Mount, opts ...Option) (*Env, error) {
 	}
 	env.Seed = func(scenario string) error {
 		body, _ := json.Marshal(map[string]string{"scenario": scenario})
-		req, err := http.NewRequest(http.MethodPut, baseURL+"/_control/state", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, baseURL+"/_control/state", bytes.NewReader(body))
 		if err != nil {
 			return err
 		}

@@ -39,7 +39,7 @@ func errApp() App {
 }
 
 func TestPaymentRequiredHTMXRedirectsWithNext(t *testing.T) {
-	rec := serve(errApp(), http.MethodGet, "/r?fail=pay", true)
+	rec := serve(t, errApp(), http.MethodGet, "/r?fail=pay", true)
 	if rec.Code != http.StatusPaymentRequired {
 		t.Fatalf("status = %d, want 402", rec.Code)
 	}
@@ -53,7 +53,7 @@ func TestPaymentRequiredHTMXRedirectsWithNext(t *testing.T) {
 }
 
 func TestPaymentRequiredDirectRedirects(t *testing.T) {
-	rec := serve(errApp(), http.MethodGet, "/r?fail=pay", false)
+	rec := serve(t, errApp(), http.MethodGet, "/r?fail=pay", false)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", rec.Code)
 	}
@@ -63,7 +63,7 @@ func TestPaymentRequiredDirectRedirects(t *testing.T) {
 }
 
 func TestServerErrorHTMXIsEmptyWithToast(t *testing.T) {
-	rec := serve(errApp(), http.MethodGet, "/r?fail=plain", true)
+	rec := serve(t, errApp(), http.MethodGet, "/r?fail=plain", true)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
@@ -76,7 +76,7 @@ func TestServerErrorHTMXIsEmptyWithToast(t *testing.T) {
 }
 
 func TestServerErrorDirectHidesDetails(t *testing.T) {
-	rec := serve(errApp(), http.MethodGet, "/r?fail=plain", false)
+	rec := serve(t, errApp(), http.MethodGet, "/r?fail=plain", false)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
@@ -90,7 +90,7 @@ func TestServerErrorDirectHidesDetails(t *testing.T) {
 }
 
 func TestEchoHTTPErrorAccepted(t *testing.T) {
-	rec := serve(errApp(), http.MethodGet, "/r?fail=echo", true)
+	rec := serve(t, errApp(), http.MethodGet, "/r?fail=echo", true)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
@@ -100,7 +100,7 @@ func TestEchoHTTPErrorAccepted(t *testing.T) {
 }
 
 func TestOutOfRangeCodeBecomes500(t *testing.T) {
-	rec := serve(errApp(), http.MethodGet, "/r?fail=zero", true)
+	rec := serve(t, errApp(), http.MethodGet, "/r?fail=zero", true)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}

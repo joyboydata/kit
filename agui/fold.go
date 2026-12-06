@@ -36,7 +36,8 @@ func Fold(events []Event) []Message {
 		return len(out) - 1
 	}
 
-	for _, e := range events {
+	for i := range events {
+		e := &events[i]
 		switch e.Type {
 		case EventTextMessageStart:
 			if textSealed[e.MessageID] {
@@ -162,46 +163,47 @@ func Fold(events []Event) []Message {
 // matching ids replace in place, new ids append in snapshot order, absent ids
 // drop — except activity/reasoning messages the producer cannot know, which
 // survive unless the snapshot itself carries that role (self-revoking).
-func applySnapshot(out []Message, snap []Message) ([]Message, map[string]int, map[string]toolLoc, map[string]bool) {
+func applySnapshot(out, snap []Message) (next []Message, slot map[string]int, toolAt map[string]toolLoc, argsOpen map[string]bool) {
 	var hasActivity, hasReasoning bool
-	for _, m := range snap {
-		if m.Role == "activity" {
+	for i := range snap {
+		if snap[i].Role == "activity" {
 			hasActivity = true
 		}
-		if m.Role == "reasoning" {
+		if snap[i].Role == "reasoning" {
 			hasReasoning = true
 		}
 	}
 	byID := make(map[string]Message, len(snap))
-	for _, m := range snap {
-		byID[m.ID] = m
+	for i := range snap {
+		byID[snap[i].ID] = snap[i]
 	}
 	seen := map[string]bool{}
-	next := make([]Message, 0, len(out)+len(snap))
-	for _, m := range out {
-		if sm, ok := byID[m.ID]; ok {
-			next, seen[m.ID] = append(next, sm), true // replace in place
+	next = make([]Message, 0, len(out)+len(snap))
+	for i := range out {
+		if sm, ok := byID[out[i].ID]; ok {
+			next, seen[out[i].ID] = append(next, sm), true // replace in place
 			continue
 		}
-		if m.Role == "activity" && !hasActivity {
-			next = append(next, m) // client-only: producer never saw it
+		if out[i].Role == "activity" && !hasActivity {
+			next = append(next, out[i]) // client-only: producer never saw it
 			continue
 		}
-		if m.Role == "reasoning" && !hasReasoning {
-			next = append(next, m) // producer typically does not track
+		if out[i].Role == "reasoning" && !hasReasoning {
+			next = append(next, out[i]) // producer typically does not track
 			continue
 		}
 		// Absent and producer-owned: dropped.
 	}
-	for _, m := range snap {
-		if !seen[m.ID] {
-			next, seen[m.ID] = append(next, m), true
+	for i := range snap {
+		if !seen[snap[i].ID] {
+			next, seen[snap[i].ID] = append(next, snap[i]), true
 		}
 	}
-	slot := make(map[string]int, len(next))
-	toolAt := map[string]toolLoc{}
-	argsOpen := map[string]bool{}
-	for i, m := range next {
+	slot = make(map[string]int, len(next))
+	toolAt = map[string]toolLoc{}
+	argsOpen = map[string]bool{}
+	for i := range next {
+		m := &next[i]
 		slot[m.ID] = i
 		for j, tc := range m.ToolCalls {
 			toolAt[tc.ID] = toolLoc{msg: i, idx: j}

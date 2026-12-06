@@ -61,7 +61,7 @@ func ExampleNew() {
 func ExampleChat_Tag() {
 	h := exampleChat()
 	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/chat/abc", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/chat/abc", http.NoBody)
 	ec := e.NewContext(req, httptest.NewRecorder())
 	var b strings.Builder
 	if err := h.Tag(ec, "abc").Render(context.Background(), &b); err != nil {

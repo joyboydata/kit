@@ -94,7 +94,7 @@ func TestRuntimeBackendBusyLocksComposer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt.Close()
+	t.Cleanup(func() { _ = rt.Close() })
 	h := chatagent.New(rt, "block", chatagent.Options{
 		Path:   "/chat/:thread",
 		UserID: func(c *echo.Context) string { return "u1" },

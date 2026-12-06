@@ -175,19 +175,6 @@ func drainEvents(sess session.Session) []*session.Event {
 	return out
 }
 
-// latestUserText returns the last user-role text in feed order.
-func latestUserText(evs []*session.Event) string {
-	out := ""
-	for _, ev := range evs {
-		if ev == nil || ev.Content == nil || ev.Content.Role != "user" {
-			continue
-		}
-		if t := userText(ev); t != "" {
-			out = t
-		}
-	}
-	return out
-}
 
 // userContent builds the ADK user message from AGUI input: explicit
 // Message.Text plus user-role history, plus resume answers as
@@ -197,13 +184,15 @@ func userContent(in agui.RunInput) *genai.Content {
 	if in.Message.Text != "" {
 		parts = append(parts, &genai.Part{Text: in.Message.Text})
 	}
-	for _, m := range in.Messages {
+	for i := range in.Messages {
+		m := &in.Messages[i]
 		if m.Role != "user" || m.Text == "" {
 			continue
 		}
 		parts = append(parts, &genai.Part{Text: m.Text})
 	}
-	for _, r := range in.Resume {
+	for i := range in.Resume {
+		r := &in.Resume[i]
 		if r.InterruptID == "" {
 			continue
 		}

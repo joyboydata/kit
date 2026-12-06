@@ -65,7 +65,7 @@ func (t Thread) SendInput(ctx context.Context, in RunInput) (string, error) {
 // request-scoped, never Background. The channel always closes on
 // termination; the caller owns cancel (returned func or ctx). The contract
 // stub has no events to deliver, so termination is all it can prove.
-func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (<-chan []Event, func()) {
+func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (updates <-chan []Event, stop func()) {
 	ch := make(chan []Event)
 	var once sync.Once
 	finish := func() {

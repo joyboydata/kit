@@ -404,15 +404,17 @@ func (t Thread) Snapshot(ctx context.Context) (Snapshot, error) {
 	open := openRuns(evs)
 	snap := Snapshot{Generating: len(open) > 0, Runs: countRuns(evs)}
 	for _, ev := range evs {
-		if m, ok := parseMarker(ev); ok {
-			snap.LastOutcome = m.outcome
-			snap.LastError = ""
-			snap.Latest = "completed"
-			snap.LastRunID = m.runID
-			if m.outcome == outcomeError {
-				snap.LastError = m.message
-				snap.Latest = "error"
-			}
+		m, ok := parseMarker(ev)
+		if !ok {
+			continue
+		}
+		snap.LastOutcome = m.outcome
+		snap.LastError = ""
+		snap.Latest = "completed"
+		snap.LastRunID = m.runID
+		if m.outcome == outcomeError {
+			snap.LastError = m.message
+			snap.Latest = "error"
 		}
 	}
 	return snap, nil
@@ -439,7 +441,7 @@ func (t Thread) Transcript(ctx context.Context) ([]agui.Message, error) {
 // the run terminal (or when ctx ends). fromSeq is the number of events
 // already seen; the stream replays from there, so a fresh connection
 // converges without waiting. Single events, in log order.
-func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (<-chan agui.Event, func()) {
+func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (events <-chan agui.Event, stop func()) {
 	out := make(chan agui.Event, 64)
 	done := make(chan struct{})
 	if ctx == nil {
@@ -494,7 +496,7 @@ func (t Thread) Subscribe(ctx context.Context, fromSeq int64) (<-chan agui.Event
 			}
 		}
 	}()
-	stop := func() {
+	stop = func() {
 		select {
 		case <-done:
 		default:

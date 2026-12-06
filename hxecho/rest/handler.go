@@ -41,7 +41,7 @@ func E(code int, message string) *Error {
 // are no longer *echo.HTTPError in v5) resolve via echo.StatusCode;
 // anything else is a 500 so handler bugs never leak details under a
 // misleading code.
-func statusFromErr(err error) (int, string) {
+func statusFromErr(err error) (code int, message string) {
 	var he *Error
 	if errors.As(err, &he) && he != nil {
 		return normalizeCode(he.Code), he.Message

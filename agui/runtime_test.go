@@ -90,7 +90,7 @@ func TestSubscribeCloseOnCtxDone(t *testing.T) {
 	waitClosed(t, ch)
 }
 
-// A pre-cancelled ctx terminates immediately: no hang waiting for a backend.
+// A pre-canceled ctx terminates immediately: no hang waiting for a backend.
 func TestSubscribePreCancelledCtx(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	stop()

@@ -32,7 +32,7 @@ func TestServeWiring(t *testing.T) {
 	client := env.WebClient()
 
 	get := func(target string, htmx bool) (int, string, http.Header) {
-		req, err := http.NewRequest(http.MethodGet, env.BaseURL+target, nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, env.BaseURL+target, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestServeWiring(t *testing.T) {
 	}
 
 	post := func(target string, form url.Values, htmx bool) (int, string, http.Header) {
-		req, err := http.NewRequest(http.MethodPost, env.BaseURL+target, strings.NewReader(form.Encode()))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+target, strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,13 +112,13 @@ func TestServeWiring(t *testing.T) {
 	}
 
 	// Publish: HTMX gets HX-Redirect, direct gets 303.
-	req, _ := http.NewRequest(http.MethodPost, env.BaseURL+"/notes/publish", nil)
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/notes/publish", http.NoBody)
 	req.Header.Set("HX-Request", "true")
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.Header.Get("HX-Redirect") != "/notes?view=cards" {
 		t.Fatalf("publish HTMX redirect = %q", resp.Header.Get("HX-Redirect"))
 	}
@@ -126,12 +126,12 @@ func TestServeWiring(t *testing.T) {
 	// with redirect following disabled.
 	directOnly := *client
 	directOnly.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	reqDirect, _ := http.NewRequest(http.MethodPost, env.BaseURL+"/notes/publish", nil)
+	reqDirect, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, env.BaseURL+"/notes/publish", http.NoBody)
 	respDirect, err := directOnly.Do(reqDirect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	respDirect.Body.Close()
+	_ = respDirect.Body.Close()
 	if respDirect.StatusCode != http.StatusSeeOther {
 		t.Fatalf("publish direct = %d, want 303", respDirect.StatusCode)
 	}
@@ -148,12 +148,12 @@ func TestServeWiring(t *testing.T) {
 	// Stream replays current state on connect.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, env.BaseURL+"/notes/events", nil)
+	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, env.BaseURL+"/notes/events", http.NoBody)
 	sse, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sse.Body.Close()
+	defer func() { _ = sse.Body.Close() }()
 	buf := make([]byte, 4096)
 	n, _ := sse.Body.Read(buf)
 	out := string(buf[:n])

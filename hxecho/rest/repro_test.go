@@ -15,6 +15,7 @@ package rest
 // paywall HX-Redirect+Hold, plus 4xx/5xx branch coverage.
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,9 +49,11 @@ func TestReproMutationLeadingSlashServesUnderResource(t *testing.T) {
 		}},
 	}
 	e := echo.New()
-	app.Register(e)
+	if err := app.Register(e); err != nil {
+		t.Fatal(err)
+	}
 
-	req := httptest.NewRequest(http.MethodPatch, "/apps/123", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/apps/123", http.NoBody)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "patched:123") {
@@ -58,7 +61,7 @@ func TestReproMutationLeadingSlashServesUnderResource(t *testing.T) {
 	}
 
 	// And the escaped root route must NOT exist.
-	req = httptest.NewRequest(http.MethodPatch, "/123", nil)
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/123", http.NoBody)
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -86,7 +89,9 @@ func TestReproStreamRelativePathJoinsResource(t *testing.T) {
 		}},
 	}
 	e := echo.New()
-	app.Register(e)
+	if err := app.Register(e); err != nil {
+		t.Fatal(err)
+	}
 
 	found := false
 	for _, r := range e.Router().Routes() {
@@ -106,7 +111,7 @@ func TestReproStreamRelativePathJoinsResource(t *testing.T) {
 // v2 leaves unknown paths to Echo (no framework catch-all). This locks the
 // seam the NotFound decision must document or replace.
 func TestReproNotFoundLeftToEcho(t *testing.T) {
-	rec := serve(testApp(), http.MethodGet, "/no-such-page", true)
+	rec := serve(t, testApp(), http.MethodGet, "/no-such-page", true)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown path = %d, want 404 from Echo default", rec.Code)
 	}
@@ -130,9 +135,11 @@ func TestReproPaywallRedirectSurvivesHold(t *testing.T) {
 		}},
 	}
 	e := echo.New()
-	app.Register(e)
+	if err := app.Register(e); err != nil {
+		t.Fatal(err)
+	}
 
-	req := httptest.NewRequest(http.MethodPost, "/apps/1/revisions/2/messages", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/apps/1/revisions/2/messages", http.NoBody)
 	req.Header.Set("HX-Request", "true")
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
@@ -161,7 +168,7 @@ func TestReproRateLimitAndConflictFragments(t *testing.T) {
 			}},
 		}
 
-		rec := serve(app, http.MethodGet, "/r", true)
+		rec := serve(t, app, http.MethodGet, "/r", true)
 		if rec.Code != code {
 			t.Fatalf("code %d htmx status = %d, want %d", code, rec.Code, code)
 		}
@@ -169,7 +176,7 @@ func TestReproRateLimitAndConflictFragments(t *testing.T) {
 			t.Fatalf("code %d htmx body should be alert fragment, got %q", code, body)
 		}
 
-		rec = serve(app, http.MethodGet, "/r", false)
+		rec = serve(t, app, http.MethodGet, "/r", false)
 		if rec.Code != code {
 			t.Fatalf("code %d direct status = %d, want %d", code, rec.Code, code)
 		}

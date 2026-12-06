@@ -38,11 +38,11 @@ func (l *Log) insert(e Event, stream bool) (Event, error) {
 	if e.Timestamp == 0 {
 		e.Timestamp = time.Now().UnixMilli()
 	}
-	for _, stored := range l.events {
-		dup := stored
+	for i := range l.events {
+		dup := l.events[i]
 		dup.Seq = 0
 		if reflect.DeepEqual(dup, e) {
-			return stored, nil // idempotent: same content, existing Seq
+			return l.events[i], nil // idempotent: same content, existing Seq
 		}
 	}
 	if stream {
@@ -91,7 +91,7 @@ func (l *Log) StateOf(runID string) (any, bool) {
 }
 
 // ActivityOf returns one activity message's live type and content.
-func (l *Log) ActivityOf(runID, messageID string) (string, map[string]any, bool) {
+func (l *Log) ActivityOf(runID, messageID string) (activity string, payload map[string]any, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	st, ok := l.runs[runID]

@@ -34,7 +34,7 @@ func TestConfigSearchDirsUserOverSystem(t *testing.T) {
 		filepath.Join(user, "myapp"),
 		filepath.Join(sys1, "myapp"),
 		filepath.Join(sys2, "myapp"),
-		filepath.Join("/etc", "myapp"),
+		"/etc/myapp",
 	}, dirs)
 }
 
@@ -60,7 +60,7 @@ func TestAddConfigPathsOrder(t *testing.T) {
 	// Direct order check via ConfigSearchDirs (same order AddConfigPaths uses).
 	want := xcfg.ConfigSearchDirs("myapp")
 	require.Equal(t, filepath.Join(user, "myapp"), want[0])
-	require.Equal(t, filepath.Join("/etc", "myapp"), want[len(want)-1])
+	require.Equal(t, "/etc/myapp", want[len(want)-1])
 
 	// Functional check: user config shadows system config.
 	require.NoError(t, writeConfig(filepath.Join(user, "myapp"), "value: from-user\n"))

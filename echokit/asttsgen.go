@@ -161,7 +161,7 @@ func cleanTSTypeName(qualified string) string {
 	}
 	
 	// Capitalize the first letter.
-	if len(shortPkg) > 0 {
+	if shortPkg != "" {
 		shortPkg = strings.ToUpper(shortPkg[:1]) + shortPkg[1:]
 	}
 	
@@ -300,22 +300,6 @@ func (g *TSTypeGenerator) structToTS(st *types.Struct, depth int) string {
 // Helpers
 // ============================================================================
 
-// tsTypeNameFromPkg generates a TypeScript type name from a Go package path and type name.
-func tsTypeNameFromPkg(pkgPath, typeName string) string {
-	parts := strings.Split(pkgPath, "/")
-	prefix := ""
-	for i := len(parts) - 1; i >= 0; i-- {
-		if parts[i] != "" && !strings.HasPrefix(parts[i], ".") {
-			prefix = parts[i]
-			break
-		}
-	}
-	// Capitalize first letter.
-	if len(prefix) > 0 {
-		prefix = strings.ToUpper(prefix[:1]) + prefix[1:]
-	}
-	return prefix + typeName
-}
 
 // basicTSType maps a Go basic kind to a TypeScript type expression.
 func basicTSType(kind types.BasicKind) string {

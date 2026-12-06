@@ -189,14 +189,14 @@ func (m *Emitter) EmitRaw(event any, source string) error {
 }
 
 // EmitCustom records an application extension event; unknown names are
-// ignored by consumers that do not recognise them, never stripped.
+// ignored by consumers that do not recognize them, never stripped.
 func (m *Emitter) EmitCustom(name string, value any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.emit(Event{Type: EventCustom, CustomName: name, CustomValue: value})
 }
 
-// StoreEncryptedValue keeps an opaque provider artefact against its message
+// StoreEncryptedValue keeps an opaque provider artifact against its message
 // or tool call; consumers return it unmodified in the next run's input.
 func (m *Emitter) StoreEncryptedValue(subtype, entityID, value string) error {
 	m.mu.Lock()

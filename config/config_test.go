@@ -111,7 +111,9 @@ func unsetTestEnv(t *testing.T, prefix string) {
 	for _, e := range os.Environ() {
 		if len(e) >= len(fullPrefix) && e[:len(fullPrefix)] == fullPrefix {
 			pair := strings.SplitN(e, "=", 2)
-			os.Unsetenv(pair[0])
+			if err := os.Unsetenv(pair[0]); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

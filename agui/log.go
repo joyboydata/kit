@@ -139,6 +139,9 @@ func (l *Log) check(e Event) error {
 		return fmt.Errorf("agui: %s for run %q without open run", e.Type, e.RunID)
 	}
 	switch e.Type {
+	case EventRunStarted:
+		// Unreachable: RUN_STARTED returns above (it opens the run).
+		return fmt.Errorf("agui: run %q already started", e.RunID)
 	case EventRunFinished, EventRunError:
 		if e.Type == EventRunFinished {
 			for id, sub := range st.subagents {

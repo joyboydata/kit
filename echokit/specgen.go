@@ -50,8 +50,7 @@ type SpecBuilder struct {
 }
 
 type schemaDef struct {
-	name   string
-	schema interface{}
+	name string
 }
 
 // NewSpecBuilder creates a new spec builder with the given config.
@@ -83,12 +82,12 @@ func (b *SpecBuilder) WriteTo(path string) error {
 
 	dir := filepath.Dir(path)
 	if dir != "" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("echokit: create dir %s: %w", dir, err)
 		}
 	}
 
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("echokit: write %s: %w", path, err)
 	}
 	return nil
@@ -154,7 +153,7 @@ func (b *SpecBuilder) traverseType(t reflect.Type) {
 				continue
 			}
 			ft := f.Type
-			if ft.Kind() == reflect.Ptr {
+			if ft.Kind() == reflect.Pointer {
 				ft = ft.Elem()
 			}
 			if isPrimitive(ft) || isTimeTime(ft) || isJSONRawMessage(ft) {
@@ -168,7 +167,7 @@ func (b *SpecBuilder) traverseType(t reflect.Type) {
 			return
 		}
 		elem := t.Elem()
-		if elem.Kind() == reflect.Ptr {
+		if elem.Kind() == reflect.Pointer {
 			elem = elem.Elem()
 		}
 		if !isPrimitive(elem) && !isTimeTime(elem) && !isJSONRawMessage(elem) {
@@ -177,18 +176,20 @@ func (b *SpecBuilder) traverseType(t reflect.Type) {
 
 	case reflect.Map:
 		valType := t.Elem()
-		if valType.Kind() == reflect.Ptr {
+		if valType.Kind() == reflect.Pointer {
 			valType = valType.Elem()
 		}
 		if !isPrimitive(valType) && !isTimeTime(valType) && !isJSONRawMessage(valType) {
 			b.registerType(valType)
 		}
 
-	case reflect.Ptr:
+	case reflect.Pointer:
 		elem := t.Elem()
 		if !isPrimitive(elem) && !isTimeTime(elem) && !isJSONRawMessage(elem) {
 			b.registerType(elem)
 		}
+	default:
+		// Leaf kinds (String, Int, Bool, ...) hold no nested types.
 	}
 }
 
@@ -393,7 +394,7 @@ func (b *SpecBuilder) buildResponses(meta OpenAPI) map[string]interface{} {
 
 func (b *SpecBuilder) typeSchema(t reflect.Type) interface{} {
 	// Resolve pointers
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		inner := t.Elem()
 		// Float64 pointer — used for optional numeric statistics
 		if inner.Kind() == reflect.Float64 {
@@ -507,7 +508,7 @@ func (b *SpecBuilder) inlineSchema(t reflect.Type) interface{} {
 
 		jsonName, opts := jsonFieldName(f)
 		ft := f.Type
-		isPtr := ft.Kind() == reflect.Ptr
+		isPtr := ft.Kind() == reflect.Pointer
 		if isPtr {
 			ft = ft.Elem()
 		}
@@ -593,8 +594,9 @@ func isPrimitive(t reflect.Type) bool {
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 		reflect.Float32, reflect.Float64, reflect.Bool:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func primitiveSchema(t reflect.Type) interface{} {

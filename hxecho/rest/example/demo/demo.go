@@ -92,7 +92,7 @@ func (s *MemStore) List() []Note {
 }
 
 // Subscribe returns a channel signaled on every Add/Delete.
-func (s *MemStore) Subscribe() (<-chan struct{}, func()) {
+func (s *MemStore) Subscribe() (wake <-chan struct{}, cancel func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ch := make(chan struct{}, 8)
@@ -191,7 +191,7 @@ func dialogBody() templ.Component {
 // Build returns the sandbox mount plus seeds. The page is plain rest:
 // representations for list/cards/dialog, mutations for add/delete/
 // publish, error shapes on locked/boom, and a clock+count stream.
-func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context) error) {
+func Build(store *MemStore) (mount sandbox.Mount, seeds map[string]func(ctx context.Context) error) {
 	notes := rest.Resource{
 		Path: "/notes",
 		Representations: []rest.Representation{
@@ -271,7 +271,7 @@ func Build(store *MemStore) (sandbox.Mount, map[string]func(ctx context.Context)
 		},
 	}
 
-	seeds := map[string]func(ctx context.Context) error{
+	seeds = map[string]func(ctx context.Context) error{
 		"full": func(context.Context) error {
 			store.Reset()
 			store.Add("first note")

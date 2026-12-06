@@ -303,8 +303,9 @@ func ExampleNewEmitter() {
 	_ = em.WriteText("m-1", "Hello")
 	_ = em.EndText("m-1")
 	_ = em.FinishRun(&Usage{Input: 3, Output: 5, Total: 8}, "model-x")
-	for _, m := range l.Fold() {
-		fmt.Printf("%s %s: %s\n", m.ID, m.Role, m.Text)
+	for i := range l.Fold() {
+		folded := l.Fold()
+		fmt.Printf("%s %s: %s\n", folded[i].ID, folded[i].Role, folded[i].Text)
 	}
 	// Output: m-1 assistant: Hello
 }
@@ -317,8 +318,8 @@ func ExampleFold() {
 		{Type: EventReasoningMessageStart, MessageID: "m-2"},
 		{Type: EventReasoningMessageContent, MessageID: "m-2", Delta: "hmm"},
 	})
-	for _, m := range msgs {
-		fmt.Printf("%s %s: %s\n", m.ID, m.Role, m.Text)
+	for i := range msgs {
+		fmt.Printf("%s %s: %s\n", msgs[i].ID, msgs[i].Role, msgs[i].Text)
 	}
 	// Output:
 	// m-1 assistant: Hello
