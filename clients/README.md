@@ -9,6 +9,7 @@ is the only transport, so every package stays independently versionable.
 | Package | Vendor | Endpoint |
 |---|---|---|
 | `jev` | TypeSafe Jev (System One) | `POST /v1/systemone`, `GET /v1/models` |
+| `scalev` | Scalev v3 (stores, catalog, identity, OAuth) | `GET /v3/stores/simplified`, `GET /v3/me`, `POST /v3/oauth/*` |
 
 Conventions every client follows:
 
