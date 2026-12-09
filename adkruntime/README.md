@@ -59,6 +59,16 @@ Every call takes a `scope.Scope` (`user → app → agent → session`).
 fail closed, and `Thread.Scope()` returns the identity back.
 `Runtime.AppName()` exposes the app segment for scope builders.
 
+Extension segments ride along: the thread keeps every non-frozen
+caller segment (e.g. `scope.Segment("workspace")`) after the frozen
+four, in caller order, on all three entry points. Validation constrains
+the known keys and carries the rest — nothing is dropped. The scope is
+snapshotted into session state at creation, so `Resume` rehydrates the
+same scope after a restart (sessions predating the snapshot fall back
+to the frozen rebuild). Every dispatch (`SendInput`, `Thread.Resume`)
+pins the thread scope onto the run context; agents and tools read it
+with `adkruntime.ScopeFrom(ctx)` — no re-derivation from IDs.
+
 ## Why not ADK `Runner` or `launcher`?
 
 * [`runner.Runner`](https://pkg.go.dev/google.golang.org/adk/v2/runner) ([runtime docs](https://adk.dev/runtime/)): ADK's programmatic engine. You build `runner.New(Config{Agent, SessionService, ...})` and call `Run`/`RunLive` per request: one root agent + one store per instance, thread bookkeeping left to you.

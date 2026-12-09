@@ -134,5 +134,72 @@ func (s Scope) Require(resourceTypes ...Segment) error {
 	return nil
 }
 
+// Set returns the scope with the given segment pinned to id. An existing
+// segment of that type is replaced in place (the last occurrence wins,
+// matching Get); a missing one is appended. Runtimes use this to enforce
+// their invariants on known keys while carrying caller segments through.
+func (s Scope) Set(resourceType Segment, id string) Scope {
+	trimmed := strings.TrimSuffix(s.prefix, "/")
+	if trimmed == "" {
+		return s.Enter(resourceType, id)
+	}
+	segs := strings.Split(trimmed, "/")
+	idx := -1
+	for i := range segs {
+		if t, _, found := strings.Cut(segs[i], "="); found && Segment(t) == resourceType {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return s.Enter(resourceType, id)
+	}
+	segs[idx] = string(resourceType) + "=" + id
+	return Scope{prefix: strings.Join(segs, "/") + "/"}
+}
+
+// Parse rebuilds a scope from its encoded prefix (see String). Every
+// segment must be a non-empty "type=id" pair; resource IDs must not
+// contain "/" (see Enter). An empty prefix parses as Root.
+func Parse(prefix string) (Scope, error) {
+	if prefix == "" {
+		return Root(), nil
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		return Scope{}, fmt.Errorf("scope: prefix %q must end with \"/\"", prefix)
+	}
+	for _, seg := range strings.Split(strings.TrimSuffix(prefix, "/"), "/") {
+		t, v, found := strings.Cut(seg, "=")
+		if !found || t == "" || v == "" {
+			return Scope{}, fmt.Errorf("scope: malformed segment %q in %q", seg, prefix)
+		}
+	}
+	return Scope{prefix: prefix}, nil
+}
+
+// Level is one decoded scope segment: its type and its id.
+type Level struct {
+	Type Segment
+	ID   string
+}
+
+// Levels decodes the scope into its segments, root first. Malformed
+// segments are skipped; Parse validates strictly.
+func (s Scope) Levels() []Level {
+	trimmed := strings.TrimSuffix(s.prefix, "/")
+	if trimmed == "" {
+		return nil
+	}
+	var out []Level
+	for _, seg := range strings.Split(trimmed, "/") {
+		t, v, found := strings.Cut(seg, "=")
+		if !found || t == "" || v == "" {
+			continue
+		}
+		out = append(out, Level{Type: Segment(t), ID: v})
+	}
+	return out
+}
+
 // String returns the raw scope prefix (ends with "/", or "" for root).
+// Parse rebuilds it; the two round-trip.
 func (s Scope) String() string { return s.prefix }

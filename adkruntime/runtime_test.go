@@ -220,3 +220,98 @@ func TestOverlapRejected(t *testing.T) {
 		t.Fatalf("expected ErrBusy, got %v", err)
 	}
 }
+
+func TestScopeExtensionsSurviveThread(t *testing.T) {
+	ctx := context.Background()
+	rt := testRuntime(t)
+	in := scope.ForUser("u1").Enter(scope.KeyAgent, "echo").Enter(scope.Segment("workspace"), "w1")
+	th, err := rt.CreateThread(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := th.Scope().Get(scope.Segment("workspace")); !ok || id != "w1" {
+		t.Fatalf("workspace = %q %v, scope %q", id, ok, th.Scope())
+	}
+	reopened, err := rt.OpenThread(ctx, th.Scope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := reopened.Scope().Get(scope.Segment("workspace")); !ok || id != "w1" {
+		t.Fatalf("reopened workspace = %q %v, scope %q", id, ok, reopened.Scope())
+	}
+}
+
+func TestRestoreScopeFallsBackWithoutSnapshot(t *testing.T) {
+	ctx := context.Background()
+	rt := testRuntime(t)
+	sess, err := rt.svc.Create(ctx, &session.CreateRequest{
+		AppName: "test", UserID: "u1", SessionID: "s-old",
+		State: map[string]any{agentBinding: "echo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sess
+	resp, err := rt.svc.Get(ctx, &session.GetRequest{
+		AppName: "test", UserID: "u1", SessionID: "s-old",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rt.restoreScope(resp.Session, "u1", "echo", "s-old")
+	if want := "user=u1/app=test/agent=echo/session=s-old/"; got.String() != want {
+		t.Fatalf("fallback scope = %q, want %q", got.String(), want)
+	}
+}
+
+func TestScopeForwardedToRun(t *testing.T) {
+	ctx := context.Background()
+	seen := make(chan scope.Scope, 1)
+	a, err := agent.New(agent.Config{
+		Name: "scoped",
+		Run: func(ictx agent.InvocationContext) iter.Seq2[*session.Event, error] {
+			return func(yield func(*session.Event, error) bool) {
+				if s, ok := ScopeFrom(ictx); ok {
+					seen <- s
+				}
+				ev := session.NewEvent(ictx, ictx.InvocationID())
+				ev.Author = "scoped"
+				ev.Content = &genai.Content{
+					Role:  "model",
+					Parts: []*genai.Part{{Text: "ok"}},
+				}
+				yield(ev, nil)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := New(Config{AppName: "test", Agents: map[string]agent.Agent{"scoped": a}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	in := scope.ForUser("u1").Enter(scope.KeyAgent, "scoped").Enter(scope.Segment("workspace"), "w9")
+	th, err := rt.CreateThread(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := th.SendInput(ctx, agui.RunInput{
+		Message: agui.Message{Role: "user", Text: "hello"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, th)
+	select {
+	case s := <-seen:
+		if id, ok := s.Get(scope.Segment("workspace")); !ok || id != "w9" {
+			t.Fatalf("in-run workspace = %q %v, scope %q", id, ok, s)
+		}
+		if id, _ := s.Get(scope.KeyUser); id != "u1" {
+			t.Fatalf("in-run user = %q", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("agent never saw a scope")
+	}
+}

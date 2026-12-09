@@ -60,3 +60,44 @@ func TestRequire(t *testing.T) {
 		t.Fatal("partial scope should fail")
 	}
 }
+
+func TestSetReplacesInPlace(t *testing.T) {
+	s := ForUser("u1").Enter("app", "a1").Enter("agent", "g")
+	got := s.Set("app", "a2")
+	if want := "user=u1/app=a2/agent=g/"; got.String() != want {
+		t.Fatalf("Set(app) = %q, want %q", got.String(), want)
+	}
+	if id, _ := got.Get("app"); id != "a2" {
+		t.Fatalf("Get(app) = %q after Set", id)
+	}
+}
+
+func TestSetAppendsWhenAbsent(t *testing.T) {
+	s := ForUser("u1").Enter("agent", "g")
+	got := s.Set("workspace", "w1")
+	if want := "user=u1/agent=g/workspace=w1/"; got.String() != want {
+		t.Fatalf("Set(workspace) = %q, want %q", got.String(), want)
+	}
+}
+
+func TestParseRoundTrip(t *testing.T) {
+	s := ForUser("u1").Enter("app", "a1").Enter("agent", "g").Enter(Segment("workspace"), "w1")
+	back, err := Parse(s.String())
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if back.String() != s.String() {
+		t.Fatalf("round trip = %q, want %q", back.String(), s.String())
+	}
+}
+
+func TestParseRejectsMalformed(t *testing.T) {
+	for _, bad := range []string{"user=u1", "user=u1/app", "user=/", "=u1/", "user=u1//"} {
+		if _, err := Parse(bad); err == nil {
+			t.Fatalf("Parse(%q) should fail", bad)
+		}
+	}
+	if _, err := Parse(""); err != nil {
+		t.Fatalf("Parse(\"\") should be Root: %v", err)
+	}
+}

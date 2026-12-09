@@ -21,6 +21,12 @@ import (
 // agentBinding is the session-state key pinning a thread to its agent.
 const agentBinding = "agent_name"
 
+// scopeSnapshot is the session-state key holding the thread scope's
+// encoded prefix at creation. Resume restores extension segments from
+// it, so threads rehydrated after a restart keep the scope they were
+// created with. Pre-snapshot sessions fall back to the frozen rebuild.
+const scopeSnapshot = "adkruntime.scope"
+
 // ErrBusy reports a dispatch on a thread with an open run. Map to
 // 423 Locked / retry: the composer stays locked via ActiveRuns.
 var ErrBusy = errors.New("adkruntime: thread busy")
@@ -104,8 +110,22 @@ func (r *Runtime) Close() error {
 // threadScope builds the canonical scope for a thread: the runtime's app
 // plus the claimed user, agent, and session. The app segment always comes
 // from config; a scope carrying a different app is rejected by checkScope.
-func (r *Runtime) threadScope(userID, agentName, threadID string) scope.Scope {
-	return scope.ForUser(userID).Enter(scope.KeyApp, r.appName).Enter(scope.KeyAgent, agentName).Enter(scope.KeySession, threadID)
+// threadScope enforces the runtime invariants and carries caller
+// extension segments through: the canonical frozen four first (app from
+// this runtime, session pinned to the given ID), then every non-frozen
+// caller segment in order. Constraint, not construction.
+func (r *Runtime) threadScope(s scope.Scope, sessionID string) scope.Scope {
+	user, _ := s.Get(scope.KeyUser)
+	agentName, _ := s.Get(scope.KeyAgent)
+	out := scope.ForUser(user).Enter(scope.KeyApp, r.appName).Enter(scope.KeyAgent, agentName).Enter(scope.KeySession, sessionID)
+	for _, lv := range s.Levels() {
+		switch lv.Type {
+		case scope.KeyUser, scope.KeyApp, scope.KeyAgent, scope.KeySession:
+			continue
+		}
+		out = out.Enter(lv.Type, lv.ID)
+	}
+	return out
 }
 
 // checkScope validates a call-site scope: user, agent, and session are
@@ -155,13 +175,14 @@ func (r *Runtime) CreateThread(ctx context.Context, s scope.Scope) (Thread, erro
 		return Thread{}, err
 	}
 	id := uuid.NewString()
+	full := r.threadScope(s, id)
 	if _, err := r.svc.Create(ctx, &session.CreateRequest{
 		AppName: r.appName, UserID: userID, SessionID: id,
-		State: map[string]any{agentBinding: agentName},
+		State: map[string]any{agentBinding: agentName, scopeSnapshot: full.String()},
 	}); err != nil {
 		return Thread{}, err
 	}
-	return Thread{rt: r, scope: r.threadScope(userID, agentName, id)}, nil
+	return Thread{rt: r, scope: full}, nil
 }
 
 // CreateThreadWithID mints a conversation under a caller-supplied session
@@ -174,11 +195,11 @@ func (r *Runtime) CreateThreadWithID(ctx context.Context, s scope.Scope) (Thread
 	}
 	if _, err := r.svc.Create(ctx, &session.CreateRequest{
 		AppName: r.appName, UserID: userID, SessionID: threadID,
-		State: map[string]any{agentBinding: agentName},
+		State: map[string]any{agentBinding: agentName, scopeSnapshot: r.threadScope(s, threadID).String()},
 	}); err != nil {
 		return Thread{}, err
 	}
-	return Thread{rt: r, scope: r.threadScope(userID, agentName, threadID)}, nil
+	return Thread{rt: r, scope: r.threadScope(s, threadID)}, nil
 }
 
 // OpenThread resolves a known conversation from a full scope (user, agent,
@@ -202,7 +223,7 @@ func (r *Runtime) OpenThread(ctx context.Context, s scope.Scope) (Thread, error)
 	if name != agentName {
 		return Thread{}, fmt.Errorf("adkruntime: thread %q belongs to agent %q, not %q", threadID, name, agentName)
 	}
-	return Thread{rt: r, scope: r.threadScope(userID, agentName, threadID)}, nil
+	return Thread{rt: r, scope: r.threadScope(s, threadID)}, nil
 }
 
 // Resume scans all sessions and returns threads with open runs.
@@ -232,7 +253,7 @@ func (r *Runtime) Resume(ctx context.Context) ([]Thread, error) {
 		if len(openRuns(drainEvents(resp.Session))) == 0 {
 			continue
 		}
-		out = append(out, Thread{rt: r, scope: r.threadScope(s.UserID(), name, s.ID())})
+		out = append(out, Thread{rt: r, scope: r.restoreScope(resp.Session, s.UserID(), name, s.ID())})
 	}
 	return out, nil
 }
@@ -255,6 +276,20 @@ func agentNameOf(sess session.Session) (string, error) {
 		return "", fmt.Errorf("adkruntime: thread has invalid agent binding")
 	}
 	return name, nil
+}
+
+// restoreScope rebuilds a rehydrated thread's scope from its creation
+// snapshot, enforcing the runtime invariants on top. Sessions predating
+// the snapshot fall back to the frozen rebuild.
+func (r *Runtime) restoreScope(sess session.Session, userID, agentName, threadID string) scope.Scope {
+	if v, err := sess.State().Get(scopeSnapshot); err == nil {
+		if str, ok := v.(string); ok {
+			if s, err := scope.Parse(str); err == nil {
+				return r.threadScope(s, threadID)
+			}
+		}
+	}
+	return r.threadScope(scope.ForUser(userID).Enter(scope.KeyApp, r.appName).Enter(scope.KeyAgent, agentName), threadID)
 }
 
 // Thread is one stable conversation: one scope, one agent.
@@ -332,7 +367,7 @@ func (t Thread) SendInput(ctx context.Context, in agui.RunInput) (string, error)
 		Message: in.Message, Messages: in.Messages, Resume: in.Resume,
 	})
 	go func() {
-		runCtx := context.WithoutCancel(ctx)
+		runCtx := WithScope(context.WithoutCancel(ctx), t.scope)
 		defer lk.Unlock()
 		var backgroundErr error
 		for ev, err := range r.Run(runCtx, userID, threadID, msg, agent.RunConfig{}) {
@@ -372,7 +407,8 @@ func (t Thread) Resume(ctx context.Context) ([]string, error) {
 		}
 		msg := &genai.Content{Role: "user", Parts: []*genai.Part{{Text: run.prompt}}}
 		var runErr error
-		for ev, err := range r.Run(ctx, t.userID(), t.ID(), msg, agent.RunConfig{}) {
+		runCtx := WithScope(ctx, t.scope)
+		for ev, err := range r.Run(runCtx, t.userID(), t.ID(), msg, agent.RunConfig{}) {
 			if err != nil {
 				runErr = err
 				break
