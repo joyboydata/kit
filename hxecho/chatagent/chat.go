@@ -65,6 +65,11 @@ type Options struct {
 	// roots at this user. The app owns identity (auth cookie, JWT, dev
 	// stub); the widget only reads it.
 	UserID func(c *echo.Context) string
+	// ExtendScope appends application segments (workspace, tenant, …) to
+	// the thread scope the widget builds. Nil keeps the frozen four.
+	// Kit carries whatever it returns onto the thread and into every
+	// run; tools read it back with adkruntime.ScopeFrom.
+	ExtendScope func(c *echo.Context, threadID string, s scope.Scope) scope.Scope
 }
 
 // Chat is one widget instance: one runtime, one agent, one Options.
@@ -111,12 +116,18 @@ func New(rt *adkruntime.Runtime, agent string, opts Options) *Chat {
 }
 
 // rtScope builds the thread scope for a request: user from Options.UserID,
-// agent fixed at construction, app from the runtime, session from the URL.
+// agent fixed at construction, app from the runtime, session from the URL —
+// plus whatever Options.ExtendScope adds. Extension segments ride the
+// thread into every run exactly like the frozen ones.
 func (c *Chat) rtScope(ctx *echo.Context, threadID string) scope.Scope {
-	return scope.ForUser(c.opts.UserID(ctx)).
+	sc := scope.ForUser(c.opts.UserID(ctx)).
 		Enter(scope.KeyApp, c.rt.AppName()).
 		Enter(scope.KeyAgent, c.agent).
 		Enter(scope.KeySession, threadID)
+	if c.opts.ExtendScope != nil {
+		sc = c.opts.ExtendScope(ctx, threadID, sc)
+	}
+	return sc
 }
 
 // rtThread resolves the request thread, creating it on first touch:

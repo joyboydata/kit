@@ -34,7 +34,10 @@ the composer locked, and status/lock/terminal come from the thread
 
 Identity is a `scope.Scope` built per request: user from
 `Options.UserID`, app from the runtime, agent fixed at construction,
-session from the URL.
+session from the URL — plus whatever `Options.ExtendScope` appends.
+Extension segments ride the thread into every run like the frozen
+ones, so tools read app addressing (workspace, tenant, …) with
+`adkruntime.ScopeFrom`.
 
 ## Routes
 
