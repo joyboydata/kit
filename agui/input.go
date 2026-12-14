@@ -109,6 +109,10 @@ func (in RunInput) StrippedMessages() []Message {
 			continue
 		}
 		kept := *m
+		if m.Error != nil {
+			err := *m.Error // tool failure survives stripping; never alias the input
+			kept.Error = &err
+		}
 		if len(m.Parts) > 0 {
 			kept.Parts = nil
 			for _, p := range m.Parts {

@@ -33,11 +33,15 @@ type ADKUsage struct {
 // ADKToolCall is one tool call folded from FunctionCall/Response parts:
 // duplicate IDs keep the first (kit semantics), args ride the
 // marshal→parse round trip, the response attaches by ID wherever it lives.
+// Error carries the FunctionResponse "error" detail when present: IsError
+// marks the failure, Result still holds the full rendered response so the
+// failure description survives alongside the flag.
 type ADKToolCall struct {
 	ID, Name  string
 	Arguments map[string]any
 	Result    string
 	IsError   bool
+	Error     string
 }
 
 // ADKBlock is one ordered content block: text (one per part, never
@@ -216,11 +220,26 @@ func ADKEvents(threadID, runID string, msgs []ADKMessage) []agui.Event {
 					}
 				}
 				out = append(out, stamp(agui.Event{Type: agui.EventToolCallEnd, ToolCallID: c.ID}))
-				if c.Result != "" {
-					out = append(out, stamp(agui.Event{
+				if c.Result != "" || c.IsError {
+					result := c.Result
+					if result == "" {
+						result = c.Error // error still answers the call with words
+					}
+					e := agui.Event{
 						Type: agui.EventToolCallResult, MessageID: m.ID,
-						ToolCallID: c.ID, Result: c.Result,
-					}))
+						ToolCallID: c.ID, Result: result,
+					}
+					if c.IsError {
+						errMsg := c.Error
+						if errMsg == "" {
+							errMsg = result // never emit empty: fall back to content
+						}
+						if errMsg == "" {
+							errMsg = "tool call failed"
+						}
+						e.Error = agui.StrPtr(errMsg)
+					}
+					out = append(out, stamp(e))
 				}
 			}
 		}
@@ -499,7 +518,9 @@ func (f *adkFolder) addCall(ev *session.Event, call *genai.FunctionCall) {
 }
 
 // addResult attaches one FunctionResponse by ID wherever its call lives.
-// Orphans drop, like kit.
+// Orphans drop, like kit. A response carrying the genai "error" key marks
+// the call failed: IsError sets, Error stringifies the detail, Result still
+// holds the full rendered response so content describes the failure.
 func (f *adkFolder) addResult(resp *genai.FunctionResponse) {
 	if resp == nil {
 		return
@@ -509,6 +530,10 @@ func (f *adkFolder) addResult(resp *genai.FunctionResponse) {
 		return
 	}
 	ref.call.Result = renderADKResult(resp.Response)
+	if errDetail, ok := resp.Response["error"]; ok && !isEmptyValue(errDetail) {
+		ref.call.IsError = true
+		ref.call.Error = stringifyADKError(errDetail)
+	}
 }
 
 // parseADKMarker reads one terminal marker out of a content-less StateDelta
@@ -615,6 +640,36 @@ func roundTripADKArgs(args map[string]any) map[string]any {
 		return map[string]any{"_raw": string(raw)}
 	}
 	return parsed
+}
+
+// stringifyADKError renders the FunctionResponse "error" detail in words:
+// strings pass through, structured values encode as compact JSON (never
+// empty — callers fall back to content, then to a fixed sentence).
+func stringifyADKError(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	if raw, err := json.Marshal(v); err == nil {
+		return string(raw)
+	}
+	return ""
+}
+
+// isEmptyValue reports a missing error detail: nil, empty string, or an
+// empty collection. Only a present detail marks the call failed.
+func isEmptyValue(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case string:
+		return t == ""
+	case map[string]any:
+		return len(t) == 0
+	case []any:
+		return len(t) == 0
+	default:
+		return false
+	}
 }
 
 // renderADKResult mirrors the rows-side result rendering: strings pass

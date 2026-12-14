@@ -247,6 +247,15 @@ func (s *SubEmitter) ToolResult(messageID, toolCallID string, result any) error 
 	return s.parent.emitAs(s.sub, Event{Type: EventToolCallResult, MessageID: messageID, ToolCallID: toolCallID, Result: result})
 }
 
+// ToolResultError records a failed tool outcome on one invocation; see
+// Emitter.ToolResultError for the error-alongside-content contract.
+func (s *SubEmitter) ToolResultError(messageID, toolCallID string, result any, errMsg string) error {
+	if errMsg == "" {
+		return fmt.Errorf("agui: ToolResultError requires a non-empty error message")
+	}
+	return s.parent.emitAs(s.sub, Event{Type: EventToolCallResult, MessageID: messageID, ToolCallID: toolCallID, Result: result, Error: StrPtr(errMsg)})
+}
+
 func (s *SubEmitter) StartReasoning(messageID string) error {
 	if err := s.parent.emitAs(s.sub, Event{Type: EventReasoningStart, MessageID: messageID}); err != nil {
 		return err
@@ -353,10 +362,25 @@ func (m *Emitter) EndTool(toolCallID string) error {
 }
 
 // ToolResult records a tool outcome; it may land before or after EndTool.
+// A nil Error means no failure reported — never read absence as success.
 func (m *Emitter) ToolResult(messageID, toolCallID string, result any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.emit(Event{Type: EventToolCallResult, MessageID: messageID, ToolCallID: toolCallID, Result: result})
+}
+
+// ToolResultError records a failed tool outcome: error travels alongside
+// content, never instead of it, so content SHOULD describe the failure for
+// peers that drop Error. errMsg must be non-empty (the producer MUST NOT
+// send empty); the run outcome is untouched — only the call failed. A later
+// plain ToolResult or snapshot without Error corrects the failure.
+func (m *Emitter) ToolResultError(messageID, toolCallID string, result any, errMsg string) error {
+	if errMsg == "" {
+		return fmt.Errorf("agui: ToolResultError requires a non-empty error message")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.emit(Event{Type: EventToolCallResult, MessageID: messageID, ToolCallID: toolCallID, Result: result, Error: StrPtr(errMsg)})
 }
 
 // StartReasoning opens a reasoning block plus its message triad for one id.

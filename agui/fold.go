@@ -3,8 +3,9 @@ package agui
 // Fold derives the user-visible message list from an event stream, in order of
 // first appearance. Text and reasoning deltas concatenate (CONTENT and CHUNK
 // alike); tool calls attach to the parent messageId (START.delta carries the
-// tool name, ARGS/CHUNK deltas are args fragments, RESULT sets the outcome);
-// reasoning blocks become their own Message with Role "reasoning"; activity
+// tool name, ARGS/CHUNK deltas are args fragments, RESULT sets the outcome
+// plus Error marks failure per ToolMessage.error: any non-nil Error — even
+// "" — counts as failed, nil means no failure reported); reasoning blocks become their own Message with Role "reasoning"; activity
 // snapshots become Role "activity" messages amended by ACTIVITY_DELTA;
 // MESSAGES_SNAPSHOT reconciles the whole list by id (unknown ids append,
 // absent ids drop, except activity/reasoning the producer cannot know unless
@@ -86,6 +87,11 @@ func Fold(events []Event) []Message {
 			} else if e.Content != nil {
 				out[loc.msg].ToolCalls[loc.idx].Result = e.Content
 			}
+			// Error rides alongside content, never instead of it: copy
+			// unchanged (empty included) so a correction that drops it
+			// clears the failure; snapshots replace wholesale so they
+			// carry whatever error applies.
+			out[loc.msg].ToolCalls[loc.idx].Error = cloneStrPtr(e.Error)
 		case EventReasoningMessageStart:
 			reasonOpen[e.MessageID] = true
 			ensure(e.MessageID, "reasoning")
@@ -218,4 +224,14 @@ func applySnapshot(out, snap []Message) (next []Message, slot map[string]int, to
 type toolLoc struct {
 	msg int
 	idx int
+}
+
+// cloneStrPtr deep-copies the optional tool error so folded messages never
+// alias the event log's pointers.
+func cloneStrPtr(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	return &c
 }

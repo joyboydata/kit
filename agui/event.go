@@ -83,7 +83,12 @@ var knownTypes = map[EventType]bool{
 // server-assigned by Log.Append (incoming Seq is ignored).
 //
 // Spec-1.0 fields (all omitempty, so old binaries keep decoding new streams):
-// Outcome/Interrupts/PendingToolCallIDs/Usages close RUN_FINISHED;
+// Outcome/Interrupts/PendingToolCallIDs/Usages close RUN_FINISHED; Error
+// carries TOOL_CALL_RESULT failure (draft 1.1 ToolMessage.error): present
+// means the tool failed, absent means no failure reported — never read
+// absence as success. A *string so an empty-string defect survives the wire
+// (consumer treats empty as failed with no reason + warns; producer must
+// never send empty).
 // Snapshot/Patch carry STATE_SNAPSHOT/STATE_DELTA; Messages carries
 // MESSAGES_SNAPSHOT; ActivityType/Content run with ACTIVITY_* (Replace
 // defaults true); SubagentRunID attributes invocations (ParentSubagentRunID
@@ -105,6 +110,7 @@ type Event struct {
 	Result      any               `json:"result,omitempty"`
 	Message     string            `json:"message,omitempty"`
 	Code        string            `json:"code,omitempty"`
+	Error       *string           `json:"error,omitempty"`
 	Usage       *Usage            `json:"usage,omitempty"`
 	Model       string            `json:"model,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
@@ -158,7 +164,9 @@ type RunInput struct {
 
 // Message is one folded user-visible message. Role "reasoning" holds
 // reasoning blocks and "activity" holds activity snapshots; Parts carries
-// multimodal history (unusable parts are stripped before send).
+// multimodal history (unusable parts are stripped before send). Error carries
+// ToolMessage.error on role "tool" messages: present means the tool failed,
+// absent means no failure reported.
 type Message struct {
 	ID             string        `json:"id,omitempty"`
 	Role           string        `json:"role,omitempty"`
@@ -167,16 +175,21 @@ type Message struct {
 	Parts          []ContentPart `json:"parts,omitempty"`
 	ActivityType   string        `json:"activityType,omitempty"`
 	Content        any           `json:"content,omitempty"`
+	Error          *string       `json:"error,omitempty"`
 	EncryptedValue string        `json:"encryptedValue,omitempty"`
 }
 
-// ToolCall is one folded tool invocation.
+// ToolCall is one folded tool invocation. Error marks a failed call:
+// present (even empty on the wire) means failed, absent means no failure
+// reported — never read absence as success. Content in Result still
+// describes the failure so peers that drop Error keep the explanation.
 type ToolCall struct {
-	ID             string `json:"id,omitempty"`
-	Name           string `json:"name,omitempty"`
-	Args           string `json:"args,omitempty"`
-	Result         any    `json:"result,omitempty"`
-	EncryptedValue string `json:"encryptedValue,omitempty"`
+	ID             string  `json:"id,omitempty"`
+	Name           string  `json:"name,omitempty"`
+	Args           string  `json:"args,omitempty"`
+	Result         any     `json:"result,omitempty"`
+	Error          *string `json:"error,omitempty"`
+	EncryptedValue string  `json:"encryptedValue,omitempty"`
 }
 
 // Usage is token accounting; it rides the terminal RUN_FINISHED event.
@@ -187,6 +200,16 @@ type Usage struct {
 	Cached    int `json:"cached,omitempty"`
 	Reasoning int `json:"reasoning,omitempty"`
 }
+
+// StrPtr lifts a value into the optional-error shape: nil means absent
+// (no failure reported), non-nil — even "" on the wire — means failed.
+// Callers must never send empty; the empty case exists only so a defective
+// producer costs a warning rather than the run.
+func StrPtr(s string) *string { return &s }
+
+// ToolFailed reports whether an optional error marks failure: any non-nil
+// pointer — including a decoded empty string — counts as failed.
+func ToolFailed(err *string) bool { return err != nil }
 
 // Validate checks the stateless shape: known type plus the fields that type
 // requires. Run/triad state (open runs, START-before-content) is enforced by
@@ -268,6 +291,10 @@ func (e Event) Validate() error {
 		if err := req(e.MessageID != "", "messageId"); err != nil {
 			return err
 		}
+		// Error is optional and accepted as-is (even ""): the schema
+		// admits empty so a defective producer costs a warning, not the
+		// run. Emitter.ToolResultError refuses to send empty; Fold treats
+		// any non-nil Error as failed.
 		return req(e.ToolCallID != "", "toolCallId")
 	case EventReasoningStart, EventReasoningEnd,
 		EventReasoningMessageStart,

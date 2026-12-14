@@ -64,7 +64,25 @@ subagent work carries `subagentRunId` per invocation, nested via
 `parentSubagentRunId`, interleaved freely. A run MUST NOT finish with an
 open message, call, step, or invocation. Close inner items before the
 terminal. `RUN_ERROR` abandons everything still open. `TOOL_CALL_RESULT`
-is standalone: it answers a call without reopening it.
+is standalone: it answers a call without reopening it. A result MAY arrive
+in the same run (agent-executed tool) or never arrive in-stream at all — a
+client-executed tool's result returns as a `role: "tool"` message in the
+next run's input instead.
+
+### Failed tool calls
+
+A failed tool is still an answer, never a run failure: `TOOL_CALL_RESULT.error`
+(draft 1.1, mirrored as `ToolMessage.error`) marks the call failed while `content`/
+`result` still describes what happened — error rides alongside content, never
+instead of it, so peers that drop `error` keep the explanation. Absent `error`
+means no failure reported, never proof of success; any present value (empty
+included on the wire) counts as failed. Producers MUST NOT send empty — say it
+in words — and SHOULD make content describe the failure; a continuation MUST
+answer every pending call, including declined ones. In this library: fold keeps
+the flag on `ToolCall.Error` (plus `Message.Error` for `role: "tool"` history
+messages), snapshots replace wholesale so they carry whatever error applies,
+`Emitter.ToolResultError` refuses empty messages, and the ADK bridge maps the
+genai `FunctionResponse` `"error"` detail onto the same flag.
 
 ```
 thread
@@ -72,7 +90,7 @@ thread
     ├── step  (STEP_STARTED … STEP_FINISHED)
     ├── message  (TEXT_MESSAGE_START … CONTENT* … END)
     │   └── tool call  (TOOL_CALL_START … ARGS* … END)
-    │       └── result  (TOOL_CALL_RESULT, standalone)
+    │       └── result  (TOOL_CALL_RESULT, standalone; .error marks failure)
     ├── reasoning  (REASONING_START … MESSAGE* … END)
     ├── activity  (ACTIVITY_SNAPSHOT … DELTA*)
     ├── state  (STATE_SNAPSHOT | STATE_DELTA, MESSAGES_SNAPSHOT)
