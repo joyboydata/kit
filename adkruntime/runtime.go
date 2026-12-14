@@ -31,6 +31,12 @@ const scopeSnapshot = "adkruntime.scope"
 // 423 Locked / retry: the composer stays locked via ActiveRuns.
 var ErrBusy = errors.New("adkruntime: thread busy")
 
+// ErrNotFound reports a missing session: OpenThread surfaces it when the
+// session service has no such session. It carries the session service's own
+// sentinel, so hosts map it with errors.Is without importing the ADK session
+// package.
+var ErrNotFound = session.ErrNotFound
+
 // Config wires the runtime. Agents maps name -> root agent; Sessions is
 // the shared durable store (nil = in-memory, dev/tests only).
 type Config struct {
